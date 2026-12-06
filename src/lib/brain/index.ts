@@ -9,6 +9,8 @@ import { joinedSay, placeTask } from "../slots";
 import { fullNote, soonestSlot } from "../smart-inbox";
 import { keepsUnplanned, wantsSuggestion } from "../smart-inbox-rules";
 import { weekGoalsForPrompt } from "../week-goals";
+import { cycleForPrompt } from "../cycle";
+import { weekTalkForPrompt } from "../week-review";
 import { getSettings } from "../settings";
 import { big3ForPrompt } from "../big3";
 import type { Interval, SlotOption } from "../routine-rules";
@@ -120,6 +122,8 @@ async function loadContext(input: { message?: string; rejected?: string[]; now?:
     references: await referencesForPrompt().catch(() => undefined),
     weekGoals: await weekGoalsForPrompt(input.now ?? new Date()).catch(() => undefined),
     big3: await big3ForPrompt(input.now ?? new Date()).catch(() => undefined),
+    cycle: await cycleForPrompt(input.now ?? new Date()).catch(() => undefined),
+    review: await weekTalkForPrompt(input.now ?? new Date()).catch(() => undefined),
   };
 }
 

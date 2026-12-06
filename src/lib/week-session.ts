@@ -8,6 +8,7 @@ import { placeAnytime, placeTask } from "./slots";
 import { OPEN_STATUSES, type Task } from "./tasks";
 import { formatTime, localDate, parseLocalDateTime } from "./time";
 import { weekGoals } from "./week-goals";
+import { endWeekTalk } from "./week-review";
 import { MAX_WEEK_GOALS, planningWeek, shiftDay, weekStart } from "./week-rules";
 import { daysLeft, queue, type WeekSession } from "./week-session-rules";
 
@@ -48,6 +49,7 @@ async function topCount(day: string): Promise<number> {
 /** /week, or [🗓 Plan week] on the board: the session begins with the week's outcomes. */
 export async function openWeekSession(now = new Date()): Promise<View> {
   const today = localDate(now);
+  await endWeekTalk();
   const state: WeekSession = { week: planningWeek(today), kept: [], placed: 0, someday: 0, dropped: 0 };
   await save(state);
   const goals = (await weekGoals(now)).filter((goal) => goal.week_start === state.week);

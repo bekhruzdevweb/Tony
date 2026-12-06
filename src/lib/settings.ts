@@ -25,6 +25,8 @@ export type Settings = {
   pending_choices: { question: string; options: string[] } | null;
   /** The guided weekly planning in progress (Phase R, migration 0036); null when none. */
   week_session?: { week: string; kept: number[]; placed: number; someday: number; dropped: number } | null;
+  /** The Sunday talk in progress (Phase U, migration 0037); null when none. */
+  week_review?: { at: string; facts: string } | null;
   pending_note: string | null;
   pending_note_at: string | null;
   /** After [✏️ Other time]: the task waiting for the time he types next (migration 0023); after [🧩 Steps], for its steps. */

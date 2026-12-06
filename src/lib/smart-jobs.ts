@@ -1,3 +1,4 @@
+import { startWeekTalk } from "./week-review";
 import "server-only";
 import { InlineKeyboard, type Bot } from "grammy";
 import { sendHtml, track } from "./chat-log";
@@ -19,7 +20,7 @@ import { budgetLeft, budgetWarnings, dueToday, notify, runBackup } from "./safet
 import { selfTest, selfTestAlert } from "./selftest";
 import type { Settings } from "./settings";
 import { pruneIncoming } from "./burst";
-import { inWindow, TIMEZONE, localDate } from "./time";
+import { inWindow, minuteOfDay, TIMEZONE, localDate } from "./time";
 import { connectTelegram } from "./telegram-setup";
 import { requireDb } from "./db";
 
@@ -135,6 +136,17 @@ export async function runSmartJobs(bot: Bot, chatId: number, settings: Settings,
         const url = settings.app_url?.startsWith("https://") ? settings.app_url : undefined;
         await send(bot, chatId, "🎯 Sir, which **three** make tomorrow a success? Tell me, or pick them in the app.", url ? [[{ text: "Pick tomorrow's Big 3", data: `url:${url}` }]] : [], { silent: true });
         await notify("big3_pick", now);
+        sent++;
+      });
+    }
+    // Sunday 18:30 (Phase U, 7 Dec): Tony talks the week over with him first, then the planning follows.
+    if (sent === 0 && sunday) {
+      await job("week-talk", async () => {
+        // Only in the evening hours it is for: a restart at 22:00 does not open a talk then.
+        if (minuteOfDay(now) >= 21 * 60 || (await budgetLeft(now)) <= 0 || !(await dueToday("week-talk", "18:30", now))) return;
+        const talk = await startWeekTalk(now);
+        await send(bot, chatId, talk.text, talk.rows, { silent: true });
+        await notify("week_talk", now);
         sent++;
       });
     }

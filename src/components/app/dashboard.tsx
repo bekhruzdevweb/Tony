@@ -27,10 +27,71 @@ type Extra = {
   /** Everything left over from earlier days moves to today, in one tap. */
   onReschedule: (to: "today" | "tomorrow") => void;
   onBig3: (action: "big3_set" | "big3_clear", payload: Record<string, unknown>) => void;
-  onGoal: (action: "week_goal_add" | "week_goal_done" | "week_goal_remove", payload: Record<string, unknown>) => void;
+  onGoal: (action: "week_goal_add" | "week_goal_done" | "week_goal_remove" | "cycle_start" | "cycle_goal_add" | "cycle_goal_done" | "cycle_goal_remove", payload: Record<string, unknown>) => void;
   onSkip: (task: Task) => void;
   onCalendar: () => void;
 };
+
+/** The 12-week year (Phase T): up to three goals and the days left. */
+function CycleCard({ cycle, onGoal }: { cycle: NonNullable<ScreenProps["state"]["cycle"]> | null | undefined; onGoal: Extra["onGoal"] }) {
+  const [draft, setDraft] = useState("");
+  if (!cycle || cycle.state === "over") {
+    return (
+      <section className={card} aria-label="12-week year">
+        <h2 className="text-body font-semibold">12-week year</h2>
+        <p className="mt-1 text-[12.5px] text-secondary">{cycle ? "The 12 weeks are over. Start the next ones when you are ready." : "Three big goals for the next 84 days."}</p>
+        <button type="button" onClick={() => onGoal("cycle_start", {})} className="mt-3 h-10 rounded-[11px] bg-primary px-4 text-[14px] font-semibold text-white">Start today</button>
+      </section>
+    );
+  }
+  const total = 84;
+  const passed = cycle.state === "ahead" ? 0 : cycle.day;
+  return (
+    <section className={card} aria-label="12-week year">
+      <div className="flex items-end justify-between gap-3">
+        <div>
+          <h2 className="text-body font-semibold">12-week year</h2>
+          <p className="text-[12.5px] text-secondary">{cycle.state === "ahead" ? `Starts in ${cycle.startsIn} ${cycle.startsIn === 1 ? "day" : "days"}` : `Week ${cycle.week} of 12`}</p>
+        </div>
+        <div className="text-right">
+          <span className="text-[28px] leading-none font-semibold tracking-tight text-ink">{cycle.left}</span>
+          <span className="ml-1 text-[12.5px] text-secondary">days left</span>
+        </div>
+      </div>
+      <div className="mt-3 h-2 overflow-hidden rounded-full bg-surface">
+        <div className="h-full rounded-full bg-primary transition-[width] duration-500" style={{ width: `${(passed / total) * 100}%` }} />
+      </div>
+      <ul className="mt-2">
+        {cycle.goals.map((goal) => (
+          <li key={goal.id} className="group flex items-center">
+            <button type="button" onClick={() => onGoal("cycle_goal_done", { id: goal.id, done: !goal.done })} className="flex min-h-10 min-w-0 flex-1 items-center gap-3 py-1 text-left">
+              <span className={`grid size-[22px] shrink-0 place-items-center rounded-full border-[1.8px] ${goal.done ? "border-done bg-done text-white" : "border-secondary/50"}`}>
+                {goal.done && <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>}
+              </span>
+              <span className={`min-w-0 text-[15.5px] leading-snug font-medium ${goal.done ? "text-secondary line-through" : "text-ink"}`}>{goal.title}</span>
+            </button>
+            <button type="button" aria-label={`Remove goal: ${goal.title}`} onClick={() => onGoal("cycle_goal_remove", { id: goal.id })} className="grid size-8 shrink-0 place-items-center rounded-full text-[17px] text-secondary/60 hover:text-ink">×</button>
+          </li>
+        ))}
+      </ul>
+      {cycle.goals.length < 3 && (
+        <form
+          className="mt-2 flex items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const title = draft.trim();
+            if (!title) return;
+            onGoal("cycle_goal_add", { title });
+            setDraft("");
+          }}
+        >
+          <input className="h-10 min-w-0 flex-1 rounded-[11px] bg-surface px-3 text-[14.5px] outline-none placeholder:text-secondary focus:ring-2 focus:ring-primary/40" placeholder="A measurable goal for the 12 weeks" aria-label="Add a 12-week goal" value={draft} onChange={(event) => setDraft(event.target.value)} />
+          <button type="submit" disabled={!draft.trim()} className="h-10 rounded-[11px] px-3 text-[14px] font-semibold text-primary disabled:opacity-40">Add</button>
+        </form>
+      )}
+    </section>
+  );
+}
 
 /**
  * The dashboard (27 Nov, his rework): the week's goals on top, then every open task in one list ordered by
@@ -97,6 +158,8 @@ export function DashboardScreen(props: ScreenProps & Extra) {
 
           <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,420px)]">
             <div className="min-w-0 space-y-4">
+              <CycleCard cycle={state.cycle} onGoal={onGoal} />
+
               <section className={card} aria-label="This week's goals">
                 <div className="flex items-center justify-between">
                   <div>

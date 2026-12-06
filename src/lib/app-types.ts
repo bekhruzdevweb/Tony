@@ -90,6 +90,8 @@ export type AppState = {
   progress: AppPlanProgress[];
   /** The outcomes he chose for this week and the next (Phase P). Missing in an old cached state. */
   weekGoals?: { id: number; week_start: string; title: string; done: boolean; project_id: number | null }[];
+  /** His 12-week year (Phase T); null before he starts it. Missing in an old cached state. */
+  cycle?: { start_on: string; day: number; left: number; week: number; state: "ahead" | "running" | "over"; startsIn: number; ends: string; goals: { id: number; title: string; done: boolean }[] } | null;
   settings: AppSettings;
   status: AppStatus;
 };

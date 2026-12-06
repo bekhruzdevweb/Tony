@@ -1,4 +1,5 @@
 import { clearBig3, setBig3 } from "@/lib/big3";
+import { addCycleGoal, removeCycleGoal, setCycleGoalDone, startCycle } from "@/lib/cycle";
 import { addWeekGoal, removeWeekGoal, setWeekGoalDone } from "@/lib/week-goals";
 import { planningWeek, weekStart } from "@/lib/week-rules";
 import { markdownToPlain } from "@/lib/rich";
@@ -221,6 +222,27 @@ export async function POST(request: Request) {
       }
       case "week_goal_remove": {
         if (!(await removeWeekGoal(Number(body.id)))) problem = "That outcome is gone";
+        break;
+      }
+
+      // The 12-week year (Phase T): plain code, three goals at most.
+      case "cycle_start": {
+        const day = typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : localDate(new Date());
+        const started = await startCycle(day);
+        if (!started.ok) problem = started.error;
+        break;
+      }
+      case "cycle_goal_add": {
+        const added = await addCycleGoal(typeof body.title === "string" ? body.title : "");
+        if (!added.ok) problem = added.error;
+        break;
+      }
+      case "cycle_goal_done": {
+        if (!(await setCycleGoalDone(Number(body.id), body.done !== false))) problem = "That goal is gone";
+        break;
+      }
+      case "cycle_goal_remove": {
+        if (!(await removeCycleGoal(Number(body.id)))) problem = "That goal is gone";
         break;
       }
 

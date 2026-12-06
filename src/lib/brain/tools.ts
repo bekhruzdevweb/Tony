@@ -23,6 +23,7 @@ import { getRoutine, recordSample, setAutoKinds, setRoutineField } from "../rout
 import { isNight, localDate, minuteOfDay } from "../time";
 import { startDate } from "../smart-inbox-rules";
 import { addWeekGoal, removeWeekGoal, setWeekGoalDone } from "../week-goals";
+import { addCycleGoal, removeCycleGoal, setCycleGoalDone, startCycle } from "../cycle";
 import { weekNamed } from "../week-rules";
 import { clearBig3, setBig3 } from "../big3";
 import { addSubtasks, allDone, findSubtask, progress, removeSubtask, setSubtaskDone, subtasksFor } from "../subtasks";
@@ -201,6 +202,19 @@ export const TOOLS: ToolDefinition[] = [
       title: { type: "string" },
       week: { type: "string", enum: ["this", "next"] },
       project: { type: "string", description: "Its life area, when clear" },
+      id: { type: "integer" },
+      reply,
+    },
+    ["action"],
+  ),
+  // The 12-week year (Phase T): up to three big, measurable goals for 84 days.
+  tool(
+    "cycle",
+    "His 12-week year: up to three big goals for 84 days (\"my goals for the next 12 weeks\", \"start my 12 weeks today\"). start: begin the 84 days on a day (date YYYY-MM-DD, today when he says now). add: one goal in his words, measurable (\"Launch the app with 100 users\", not \"work on the app\"); if it is vague, suggest a clearer version first and add only what he agrees to. done: he reached one (id after #c in the list). remove: he drops one. Never invent goals for him.",
+    {
+      action: { type: "string", enum: ["start", "add", "done", "remove"] },
+      title: { type: "string" },
+      date: { type: "string", description: "start: YYYY-MM-DD" },
       id: { type: "integer" },
       reply,
     },
@@ -1040,6 +1054,22 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       if (!Number.isFinite(id)) return fail("id is required (the number after #g in the list)");
       const ok = args.action === "done" ? await setWeekGoalDone(id, true) : args.action === "remove" ? await removeWeekGoal(id) : false;
       return ok ? { ok: true, outcome_id: id, [args.action === "done" ? "done" : "removed"]: true } : fail(`no outcome #g${id}`);
+    }
+
+    case "cycle": {
+      if (args.action === "start") {
+        const day = typeof args.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : localDate(now);
+        const started = await startCycle(day);
+        return started.ok ? { ok: true, started_on: day, note: "Confirm in one line, then help him choose up to three measurable goals." } : fail(started.error);
+      }
+      if (args.action === "add") {
+        const added = await addCycleGoal(typeof args.title === "string" ? args.title : "", now);
+        return added.ok ? { ok: true, goal: added.goal, note: "Confirm in one short line. The app shows it with the days left." } : fail(added.error);
+      }
+      const id = Number(args.id);
+      if (!Number.isFinite(id)) return fail("id is required (the number after #c in the list)");
+      const ok = args.action === "done" ? await setCycleGoalDone(id, true) : args.action === "remove" ? await removeCycleGoal(id) : false;
+      return ok ? { ok: true, goal_id: id, [args.action === "done" ? "done" : "removed"]: true } : fail(`no goal #c${id}`);
     }
 
     case "ask": {

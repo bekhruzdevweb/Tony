@@ -2,6 +2,7 @@ import "server-only";
 import { Bot, Context, InlineKeyboard, InputFile } from "grammy";
 import type { Message, MessageOrigin, Update } from "grammy/types";
 import { askForSlot, keyboardOf, runAction } from "./actions";
+import { startWeekTalk } from "./week-review";
 import { backToInbox, markTop, nextTask, openWeekSession, otherDay, placeOn, setTime, settle, summary as weekSummary, timeStep } from "./week-session";
 import { answerFreeTime, freeTimeList, backToFreeTime } from "./free-time";
 import { laterToday } from "./followups";
@@ -318,6 +319,12 @@ export function getBot(): Bot | undefined {
   tasks.command("week", async (ctx) => {
     const view = await openWeekSession(new Date());
     await sendMarkdown(bot, ctx.chat.id, view.text, { keyboard: view.rows.length ? keyboardOf(view.rows) : undefined });
+  });
+
+  // /review: the talk about the week, whenever he wants it (Phase U). Sundays it starts by itself.
+  tasks.command("review", async (ctx) => {
+    const talk = await startWeekTalk(new Date());
+    await sendMarkdown(bot, ctx.chat.id, talk.text, { keyboard: keyboardOf(talk.rows) });
   });
 
   tasks.command("rules", async (ctx) => {

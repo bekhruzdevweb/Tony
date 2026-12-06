@@ -1,3 +1,4 @@
+import { cycleMorningLine } from "./cycle";
 import { currentGoals } from "./memory-rules";
 import "server-only";
 import { InlineKeyboard, type Bot } from "grammy";
@@ -150,6 +151,7 @@ async function morningBrief(bot: Bot, chatId: number, settings: Settings, now: D
   // His focus right now (this week's and this month's goals), right under the greeting.
   const goalRows = ((await requireDb().from("memory").select("id, fact, layer, goal, mentions, confirmed_at, created_at").eq("goal", true)).data ?? []) as Parameters<typeof currentGoals>[0];
   const goals = currentGoals(goalRows, now).slice(0, 3);
+  const cycleLine = await cycleMorningLine(now).catch(() => undefined);
   const focus = goals.length ? `🎯 ${b("Focus")}: ${goals.map((goal) => esc(goal.fact)).join(" · ")}` : undefined;
   // His main priority today (22 Nov): the one thing Tony chases until it is done.
   const chased = await chasedToday(now).catch(() => undefined);
@@ -163,7 +165,7 @@ async function morningBrief(bot: Bot, chatId: number, settings: Settings, now: D
   const timedOpen = view.open.filter((task) => !task.anytime);
   const untimed = view.open.length - timedOpen.length;
   const summary = `📅 ${b(`Today · ${formatDay(now, now)}`)}\n${view.open.length === 0 ? "Nothing is planned." : [timedOpen.length ? `${timedOpen.length} with a time${timedOpen[0]?.due_at ? `, first at ${b(formatTime(new Date(timedOpen[0].due_at)))}` : ""}` : "", untimed ? `${untimed} with no time` : ""].filter(Boolean).join(" · ")}${view.open.length ? ". The list is pinned below." : ""}`;
-  const html = ["Good morning, sir.", focus, main, open ? markdownToHtml(open.text) : undefined, boardThere ? summary : view.html, clashLines.length ? clashLines.join("\n") : undefined, coach.line ? `💬 ${i(esc(coach.line))}` : undefined, coach.section, inboxCount > 0 ? `📥 ${i(`${inboxCount} in the inbox`)}` : undefined]
+  const html = ["Good morning, sir.", cycleLine ? esc(cycleLine) : undefined, focus, main, open ? markdownToHtml(open.text) : undefined, boardThere ? summary : view.html, clashLines.length ? clashLines.join("\n") : undefined, coach.line ? `💬 ${i(esc(coach.line))}` : undefined, coach.section, inboxCount > 0 ? `📥 ${i(`${inboxCount} in the inbox`)}` : undefined]
     .filter(Boolean)
     .join("\n\n");
 

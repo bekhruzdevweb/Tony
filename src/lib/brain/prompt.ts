@@ -182,7 +182,7 @@ const LIVE = `Now: {today}, {now} (Asia/Tashkent). Days: {calendar}.
 Areas (his projects): {projects}.
 His routine: {routine}.
 
-{shared}{waiting}{habits}{prayers}{rules}{library}{references}{weekGoals}{big3}Memory:
+{shared}{waiting}{review}{habits}{prayers}{rules}{library}{references}{cycle}{weekGoals}{big3}Memory:
 {memory}
 
 Open tasks{task_note}:
@@ -332,6 +332,10 @@ export function buildSystemPrompt(input: {
   weekGoals?: string;
   /** The three tasks he chose for today and for tomorrow (Phase Q). */
   big3?: string;
+  /** His 12-week year: the days left and his goals (Phase T). */
+  cycle?: string;
+  /** The Sunday talk in progress: the week's facts and how to talk (Phase U). */
+  review?: string;
 }): SystemPrompt {
   const { now, projects, reminders, message = "" } = input;
   const tasks = relevantTasks(input.tasks, message, now);
@@ -360,6 +364,8 @@ export function buildSystemPrompt(input: {
     prayers: input.prayers ? `Prayer times today (his location, official times; reminders are automatic, not tasks to manage): ${input.prayers}\n\n` : "",
     habits: input.habits ? `Habits (from his log; quote only these numbers, never estimate one):\n${input.habits}\n\n` : "",
     rules: input.rules ? `His rules (when his message fits one, act on it: empathy first, rule_fire sends its item, then a helpful offer):\n${input.rules}\n\n` : "",
+    cycle: input.cycle ? `${input.cycle}\n(Name his 12-week goals when he plans or asks what matters; the weekly outcomes and the Big 3 should serve them.)\n\n` : "",
+    review: input.review ? `${input.review}\n\n` : "",
     big3: input.big3 ? `${input.big3}\n(The Big 3 are what makes his day a success: name them first when he asks what to do; everything else is optional.)\n\n` : "",
     weekGoals: input.weekGoals ? `His outcomes for the week (he chose them; when he asks what to do or plans a day, these come first):\n${input.weekGoals}\n\n` : "",
     references: input.references ? `His references (things he saved to work from; offer one only when his task is really the same thing):\n${input.references}\n\n` : "",

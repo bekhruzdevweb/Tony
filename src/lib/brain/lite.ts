@@ -16,7 +16,7 @@ export const estimateTokens = (...parts: unknown[]) => Math.ceil(parts.reduce<nu
 /** What the whole request may weigh, leaving room for the answer inside the 8,000 minute. */
 export const LITE_BUDGET_TOKENS = 6_000;
 
-const CORE_TOOLS = ["add_task", "update_task", "complete_task", "list_tasks", "set_reminder", "subtask", "remember", "big3", "week_goal", "ask", "undo"];
+const CORE_TOOLS = ["add_task", "update_task", "complete_task", "list_tasks", "set_reminder", "subtask", "remember", "big3", "week_goal", "cycle", "ask", "undo"];
 
 const LITE_RULES = `You are Tony: Behruzbek's sharp, warm, witty companion and task manager. Speak English, short and plain. Call him "sir" now and then, not in every reply.
 You are running on a small backup brain, so keep to the essentials.
