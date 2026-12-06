@@ -493,14 +493,14 @@ describe("d) Follow-up ladder: no task silently disappears", () => {
     expect(state.db.rows("subtasks").map((row) => row.title)).toEqual(["write the outline", "record the first lesson", "open sign-ups"]);
     expect(result.replies[0]).toMatch(/Launch the course\*\* · 0\/3 parts/);
   });
-  it("Sunday evening: inbox items untouched a week (never the Free Time list), to schedule, keep or drop", async () => {
+  it("Sunday evening: inbox items untouched a week (never the Free Time list), to finish, schedule, keep or drop", async () => {
     task({ title: "Buy notebook", updated_at: at("2026-11-13T10:00").toISOString() });
     task({ title: "Watch masterclass", free_time: true, updated_at: at("2026-11-10T10:00").toISOString() });
     task({ title: "New idea", updated_at: at("2026-11-21T10:00").toISOString() });
     const review = (await weeklyInboxReview(at("2026-11-22T19:30")))!;
     expect(review.text).toMatch(/1\. \*\*Buy notebook\*\* · untouched 9 days/);
     expect(review.text).not.toMatch(/masterclass|New idea/);
-    expect(review.rows[0].map((button) => button.text)).toEqual(["📅 1", "📌 1", "🗑 1"]);
+    expect(review.rows[0].map((button) => button.text)).toEqual(["✓ 1", "📅 1", "📌 1", "🗑 1"]);
   });
   it("⏰ later today: at least two hours on, on the quarter hour, still today", async () => {
     const item = task({ title: "Call the bank", due_at: "2026-11-21T10:00", duration_minutes: 15 });

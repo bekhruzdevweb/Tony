@@ -143,7 +143,7 @@ export async function stillOpenSection(now: Date): Promise<{ text: string; rows:
   return { ...followUpMessage(tasks, now, tasks.length === 1 ? "⚠️ Still open:" : `⚠️ Still open · ${tasks.length}`), taskIds: tasks.map((task) => task.id) };
 }
 
-/** Sunday evening: inbox items untouched for a week, to schedule, keep or drop. */
+/** Sunday evening: inbox items untouched for a week, to finish, schedule, keep or drop. */
 export async function weeklyInboxReview(now: Date): Promise<{ text: string; rows: Row[] } | undefined> {
   const tasks = staleInbox(await openTasks(), now).slice(0, 8);
   if (tasks.length === 0) return undefined;
@@ -152,11 +152,12 @@ export async function weeklyInboxReview(now: Date): Promise<{ text: string; rows
     return `${index + 1}. **${task.title}** · untouched ${days} days`;
   });
   const rows = tasks.map((task, index) => [
+    { text: `✓ ${index + 1}`, data: `fu:done:${task.id}` },
     { text: `📅 ${index + 1}`, data: `fu:sched:${task.id}` },
     { text: `📌 ${index + 1}`, data: `fu:keep:${task.id}` },
     { text: `🗑 ${index + 1}`, data: `fu:drop:${task.id}` },
   ]);
-  return { text: ["🗂 **Sunday inbox review**: these have waited a week or more.", ...lines, "_📅 schedule · 📌 keep · 🗑 drop_"].join("\n"), rows };
+  return { text: ["🗂 **Sunday inbox review**: these have waited a week or more.", ...lines, "_✓ done · 📅 schedule · 📌 keep · 🗑 drop_"].join("\n"), rows };
 }
 
 /** "Later today": the nearest free time at least two hours from now, today; else two hours from now. */
