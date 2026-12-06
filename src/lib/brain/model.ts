@@ -2,6 +2,7 @@ import "server-only";
 import { env } from "../env";
 import { anthropicClient, chatWithClaude, describeClaudeError } from "./anthropic";
 import { logEvent } from "../events";
+import { estimateTokens, liteRequest } from "./lite";
 
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 
@@ -34,6 +35,12 @@ export class ModelError extends Error {
   }
 }
 
+/** The most a request may weigh before the backup model gets the lite version (its free minute is 8,000 tokens). */
+const FULL_REQUEST_TOKENS = 6_500;
+
+/** Set when Claude says its credit is gone: until then Tony goes straight to the backup model. */
+let claudeOutUntil = 0;
+
 /** How long a rate-limited call may wait before trying again. */
 const MAX_WAIT_MS = 15_000;
 
@@ -59,7 +66,7 @@ export function retryDelay(status: number, headers: Headers, body: string): numb
   return Math.ceil((Number(match[1] ?? 0) * 60 + seconds) * 1000);
 }
 
-async function callOnce(model: string, system: SystemPrompt, conversation: ChatMessage[], tools: ToolDefinition[], force?: string): Promise<Answer> {
+async function callGroq(model: string, system: SystemPrompt, conversation: ChatMessage[], tools: ToolDefinition[], force?: string, maxTokens = 1200): Promise<Answer> {
   const apiKey = env.aiApiKey;
   if (!apiKey) throw new ModelError("No Groq key is set (GROQ_API_KEY)");
   // This API takes the system prompt as the first message, and knows nothing of `raw`.
@@ -81,7 +88,7 @@ async function callOnce(model: string, system: SystemPrompt, conversation: ChatM
         tool_choice: force ? { type: "function", function: { name: force } } : "auto",
         temperature: 0.3,
         // Tony's replies are short; a modest ceiling keeps one call from reserving a large share of the minute's allowance.
-        max_tokens: 1200,
+        max_tokens: maxTokens,
         ...(env.aiReasoningEffort ? { reasoning_effort: env.aiReasoningEffort } : {}),
       }),
       signal: AbortSignal.timeout(25_000),
@@ -112,7 +119,13 @@ async function callOnce(model: string, system: SystemPrompt, conversation: ChatM
  * more; if that fails, use its own smaller stand-in, which has a separate
  * allowance.
  */
-async function chatWithGroq(system: SystemPrompt, messages: ChatMessage[], tools: ToolDefinition[], force?: string): Promise<Answer> {
+async function chatWithGroq(fullSystem: SystemPrompt, fullMessages: ChatMessage[], fullTools: ToolDefinition[], force?: string): Promise<Answer> {
+  // Groq's free tier takes 8,000 tokens a minute for a whole request; the full one is about 16,800 (413, 7 Dec).
+  // Over the line, the small version goes instead: persona, core rules, today's picture, the tools that do nearly everything.
+  const small = estimateTokens(fullSystem.stable, fullSystem.live, fullTools, fullMessages) > FULL_REQUEST_TOKENS;
+  const { system, messages, tools } = small ? liteRequest(fullSystem, fullMessages, fullTools, force) : { system: fullSystem, messages: fullMessages, tools: fullTools };
+  if (small) console.warn(`Backup model: sending the lite request (${estimateTokens(system.stable, system.live, tools, messages)} tokens, not ${estimateTokens(fullSystem.stable, fullSystem.live, fullTools, fullMessages)}).`);
+  const callOnce = (model: string, s: SystemPrompt, m: ChatMessage[], t: ToolDefinition[], f?: string) => callGroq(model, s, m, t, f, small ? 700 : 1200);
   try {
     return await callOnce(env.aiModel, system, messages, tools, force);
   } catch (first) {
@@ -156,11 +169,13 @@ export async function chat(input: {
   depth?: "deep";
 }): Promise<Answer> {
   const system = typeof input.system === "string" ? { stable: input.system, live: "" } : input.system;
-  const claude = anthropicClient();
+  const claude = Date.now() < claudeOutUntil ? null : anthropicClient();
   if (claude) {
     try {
       return await chatWithClaude(claude, system, input.messages, input.tools, input.force, input.web, input.model, input.depth);
     } catch (error) {
+      // Out of credit: do not wait on a call that will fail for the next ten minutes.
+      if (/credit balance is too low/i.test(describeClaudeError(error))) claudeOutUntil = Date.now() + 10 * 60_000;
       console.error(`Claude failed, ${env.aiApiKey ? `falling back to ${env.aiModel}` : "and there is no fallback"}: ${describeClaudeError(error)}`);
       if (!env.aiApiKey) throw new ModelError(`Claude failed: ${describeClaudeError(error)}`);
       // Every fallback is noted, and the answer says it came from the backup model (phase e).
