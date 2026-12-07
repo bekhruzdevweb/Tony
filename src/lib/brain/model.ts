@@ -36,7 +36,7 @@ export class ModelError extends Error {
 }
 
 /** The most a request may weigh before the backup model gets the lite version (its free minute is 8,000 tokens). */
-const FULL_REQUEST_TOKENS = 6_500;
+const FULL_REQUEST_TOKENS = 5_200;
 
 /** Set when Claude says its credit is gone: until then Tony goes straight to the backup model. */
 let claudeOutUntil = 0;
@@ -66,7 +66,7 @@ export function retryDelay(status: number, headers: Headers, body: string): numb
   return Math.ceil((Number(match[1] ?? 0) * 60 + seconds) * 1000);
 }
 
-async function callGroq(model: string, system: SystemPrompt, conversation: ChatMessage[], tools: ToolDefinition[], force?: string, maxTokens = 1200): Promise<Answer> {
+async function callGroq(model: string, system: SystemPrompt, conversation: ChatMessage[], tools: ToolDefinition[], force?: string, maxTokens = 1200, thinkLess = false): Promise<Answer> {
   const apiKey = env.aiApiKey;
   if (!apiKey) throw new ModelError("No Groq key is set (GROQ_API_KEY)");
   // This API takes the system prompt as the first message, and knows nothing of `raw`.
@@ -89,7 +89,9 @@ async function callGroq(model: string, system: SystemPrompt, conversation: ChatM
         temperature: 0.3,
         // Tony's replies are short; a modest ceiling keeps one call from reserving a large share of the minute's allowance.
         max_tokens: maxTokens,
-        ...(env.aiReasoningEffort ? { reasoning_effort: env.aiReasoningEffort } : {}),
+        // A reasoning model spends its answer allowance on thinking first: with a small one it can end with no words at all
+        // (7 Dec 07:56: "I lost my thread"). The small request asks it to think briefly.
+        ...(env.aiReasoningEffort ? { reasoning_effort: env.aiReasoningEffort } : thinkLess && /gpt-oss/.test(model) ? { reasoning_effort: "low" } : {}),
       }),
       signal: AbortSignal.timeout(25_000),
     });
@@ -101,7 +103,7 @@ async function callGroq(model: string, system: SystemPrompt, conversation: ChatM
     throw new ModelError(`${model} answered ${response.status}: ${detail}`, response.status, retryDelay(response.status, response.headers, detail));
   }
   const body = (await response.json()) as {
-    choices?: { message?: { content?: string | null; tool_calls?: ToolCall[] } }[];
+    choices?: { message?: { content?: string | null; tool_calls?: ToolCall[] }; finish_reason?: string }[];
     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
   };
   const message = body.choices?.[0]?.message;
@@ -110,6 +112,7 @@ async function callGroq(model: string, system: SystemPrompt, conversation: ChatM
     // In the logs, so the real cost of a message can be read off rather than guessed.
     console.log(`Model ${model}: ${body.usage.prompt_tokens} in + ${body.usage.completion_tokens} out = ${body.usage.total_tokens} tokens; minute allowance left: ${response.headers.get("x-ratelimit-remaining-tokens") ?? "?"}`);
   }
+  if (!message.content?.trim() && !message.tool_calls?.length) console.warn(`Model ${model} answered with nothing (finish: ${body.choices?.[0]?.finish_reason ?? "?"}, max_tokens ${maxTokens}).`);
   return { content: message.content ?? null, tool_calls: message.tool_calls?.length ? message.tool_calls : undefined };
 }
 
@@ -125,7 +128,7 @@ async function chatWithGroq(fullSystem: SystemPrompt, fullMessages: ChatMessage[
   const small = estimateTokens(fullSystem.stable, fullSystem.live, fullTools, fullMessages) > FULL_REQUEST_TOKENS;
   const { system, messages, tools } = small ? liteRequest(fullSystem, fullMessages, fullTools, force) : { system: fullSystem, messages: fullMessages, tools: fullTools };
   if (small) console.warn(`Backup model: sending the lite request (${estimateTokens(system.stable, system.live, tools, messages)} tokens, not ${estimateTokens(fullSystem.stable, fullSystem.live, fullTools, fullMessages)}).`);
-  const callOnce = (model: string, s: SystemPrompt, m: ChatMessage[], t: ToolDefinition[], f?: string) => callGroq(model, s, m, t, f, small ? 700 : 1200);
+  const callOnce = (model: string, s: SystemPrompt, m: ChatMessage[], t: ToolDefinition[], f?: string) => callGroq(model, s, m, t, f, small ? 1_000 : 1_200, small);
   try {
     return await callOnce(env.aiModel, system, messages, tools, force);
   } catch (first) {

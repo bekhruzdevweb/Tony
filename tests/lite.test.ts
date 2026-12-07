@@ -11,7 +11,7 @@ describe("the lite request for the backup model", () => {
 
   it("fits under Groq's free minute with room for the answer", () => {
     const lite = liteRequest(big, history, TOOLS);
-    expect(estimateTokens(lite.system.stable, lite.system.live, lite.tools, lite.messages)).toBeLessThan(6_500);
+    expect(estimateTokens(lite.system.stable, lite.system.live, lite.tools, lite.messages)).toBeLessThan(5_200);
   });
   it("keeps the tools that do nearly everything, and a forced one", () => {
     const names = liteRequest(big, history, TOOLS, "plan").tools.map((t) => t.function.name);

@@ -13,8 +13,8 @@ import type { ChatMessage, SystemPrompt, ToolDefinition } from "./model";
 /** Rough size of a request: JSON text at about 3.5 characters a token. */
 export const estimateTokens = (...parts: unknown[]) => Math.ceil(parts.reduce<number>((sum, part) => sum + (typeof part === "string" ? part : JSON.stringify(part)).length, 0) / 3.5);
 
-/** What the whole request may weigh, leaving room for the answer inside the 8,000 minute. */
-export const LITE_BUDGET_TOKENS = 6_000;
+/** What the whole request may weigh by this estimate. Real counts run about 20% higher (7 Dec: 16,800 real against about 14,000 estimated), and the answer's own allowance counts too, so 5,000 here is about 6,000 real + 1,000 for the answer, inside the 8,000 minute. */
+export const LITE_BUDGET_TOKENS = 5_000;
 
 const CORE_TOOLS = ["add_task", "update_task", "complete_task", "list_tasks", "set_reminder", "subtask", "remember", "big3", "week_goal", "cycle", "ask", "undo"];
 
