@@ -125,7 +125,8 @@ async function callGroq(model: string, system: SystemPrompt, conversation: ChatM
 async function chatWithGroq(fullSystem: SystemPrompt, fullMessages: ChatMessage[], fullTools: ToolDefinition[], force?: string): Promise<Answer> {
   // Groq's free tier takes 8,000 tokens a minute for a whole request; the full one is about 16,800 (413, 7 Dec).
   // Over the line, the small version goes instead: persona, core rules, today's picture, the tools that do nearly everything.
-  const small = estimateTokens(fullSystem.stable, fullSystem.live, fullTools, fullMessages) > FULL_REQUEST_TOKENS;
+  // Only Groq's free tier needs it: another provider (OpenRouter, 7 Dec) gets the full request.
+  const small = /groq\.com/.test(env.aiBaseUrl) && estimateTokens(fullSystem.stable, fullSystem.live, fullTools, fullMessages) > FULL_REQUEST_TOKENS;
   const { system, messages, tools } = small ? liteRequest(fullSystem, fullMessages, fullTools, force) : { system: fullSystem, messages: fullMessages, tools: fullTools };
   if (small) console.warn(`Backup model: sending the lite request (${estimateTokens(system.stable, system.live, tools, messages)} tokens, not ${estimateTokens(fullSystem.stable, fullSystem.live, fullTools, fullMessages)}).`);
   const callOnce = (model: string, s: SystemPrompt, m: ChatMessage[], t: ToolDefinition[], f?: string) => callGroq(model, s, m, t, f, small ? 1_000 : 1_200, small);
