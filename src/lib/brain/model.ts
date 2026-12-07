@@ -129,7 +129,10 @@ async function chatWithGroq(fullSystem: SystemPrompt, fullMessages: ChatMessage[
   const small = /groq\.com/.test(env.aiBaseUrl) && estimateTokens(fullSystem.stable, fullSystem.live, fullTools, fullMessages) > FULL_REQUEST_TOKENS;
   const { system, messages, tools } = small ? liteRequest(fullSystem, fullMessages, fullTools, force) : { system: fullSystem, messages: fullMessages, tools: fullTools };
   if (small) console.warn(`Backup model: sending the lite request (${estimateTokens(system.stable, system.live, tools, messages)} tokens, not ${estimateTokens(fullSystem.stable, fullSystem.live, fullTools, fullMessages)}).`);
-  const callOnce = (model: string, s: SystemPrompt, m: ChatMessage[], t: ToolDefinition[], f?: string) => callGroq(model, s, m, t, f, small ? 1_000 : 1_200, small);
+  // A reasoning model (Luna on OpenRouter, 7 Dec 18:14) thinks inside the same allowance as its answer: at 1,200 it spent
+  // all of it thinking and said nothing (finish: length). Groq's free tier needs the small ceiling; a paid provider does not.
+  const ceiling = small ? 1_000 : /groq\.com/.test(env.aiBaseUrl) ? 1_200 : 4_000;
+  const callOnce = (model: string, s: SystemPrompt, m: ChatMessage[], t: ToolDefinition[], f?: string) => callGroq(model, s, m, t, f, ceiling, small);
   try {
     return await callOnce(env.aiModel, system, messages, tools, force);
   } catch (first) {
