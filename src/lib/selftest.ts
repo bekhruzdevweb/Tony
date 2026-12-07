@@ -1,5 +1,5 @@
 import "server-only";
-import { checkClaude } from "./brain/model";
+import { checkBrain } from "./brain/model";
 import { requireDb } from "./db";
 import { env } from "./env";
 import { logEvent } from "./events";
@@ -19,8 +19,10 @@ export async function selfTest(now = new Date()): Promise<{ ok: boolean; lines: 
     lines.push(`${good ? "✓" : "✗"} ${label}${!good && why ? `: ${why}` : ""}`);
   };
 
-  const ai = await checkClaude().catch((error) => String(error));
-  check(ai === undefined, "AI", ai);
+  const ai = await checkBrain().catch((error): { ok: boolean; note?: string; error?: string } => ({ ok: false, error: String(error) }));
+  check(ai.ok, "AI", ai.error);
+  // Claude out but the backup answering is not a break: one quiet line says so.
+  if (ai.ok && ai.note) lines.push(`ℹ️ ${ai.note}`);
 
   if (env.elevenLabsApiKey) {
     let voice: string | undefined;

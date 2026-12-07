@@ -198,3 +198,19 @@ export async function checkClaude(): Promise<string | undefined> {
     return describeClaudeError(error).slice(0, 160);
   }
 }
+
+/**
+ * The morning self-test (7 Dec): does Tony answer at all? Claude first; when Claude is out (credit gone, no key)
+ * the backup model is tried with the small request he really sends, and that is a note, not a failure.
+ */
+export async function checkBrain(): Promise<{ ok: boolean; note?: string; error?: string }> {
+  const claude = await checkClaude();
+  if (claude === undefined) return { ok: true };
+  if (!env.aiApiKey) return { ok: false, error: `Claude: ${claude}; no backup key is set` };
+  try {
+    const answer = await callGroq(env.aiModel, { stable: "Reply with the single word OK.", live: "" }, [{ role: "user", content: "Self-test. Reply OK." }], [], undefined, 20);
+    return answer.content?.trim() ? { ok: true, note: `running on the backup model (Claude: ${claude.slice(0, 60)})` } : { ok: false, error: `Claude: ${claude}; the backup gave an empty answer` };
+  } catch (error) {
+    return { ok: false, error: `Claude: ${claude.slice(0, 80)}; backup: ${(error instanceof Error ? error.message : String(error)).slice(0, 80)}` };
+  }
+}

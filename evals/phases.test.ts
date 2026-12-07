@@ -939,6 +939,8 @@ describe("22 Nov 12:37: plans are not habits, the task in focus, a clean chat", 
   it("a habit first due in two weeks is not due on this Sunday, and misses only what came after its first date", async () => {
     const { habitStats } = await import("../src/lib/habits");
     task({ title: "Sunday long run", due_at: "2026-12-06T08:00", repeat_rule: "weekly", habit: true, created_at: at("2026-11-22T09:00").toISOString() });
+    // Tracking began that day (pinned: it defaulted to the real date, so the test failed once the real date passed 6 Dec).
+    state.db.rows("settings")[0].habits_since = "2026-11-22";
     vi.setSystemTime(at("2026-11-22T09:30"));
     expect((await habitStats(new Date()))[0].dueToday).toBe(false);
     // 6 Dec passed without it: one miss, not three (22 Nov, 29 Nov and 6 Dec).
