@@ -20,9 +20,10 @@ export function keyboardOf(rows: Button[][]): InlineKeyboard {
   const keyboard = new InlineKeyboard();
   rows.forEach((row, index) => {
     if (index > 0) keyboard.row();
-    // "url:<address>" is a link button (a reel to watch), every other button calls back.
+    // "web:<address>" opens Tony's mini app inside Telegram, "url:<address>" is a link button (a reel to watch), every other button calls back.
     for (const button of row) {
-      if (button.data.startsWith("url:")) keyboard.url(button.text, button.data.slice(4));
+      if (button.data.startsWith("web:")) keyboard.webApp(button.text, button.data.slice(4));
+      else if (button.data.startsWith("url:")) keyboard.url(button.text, button.data.slice(4));
       else keyboard.text(button.text, button.data);
     }
   });

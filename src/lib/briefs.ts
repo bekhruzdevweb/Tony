@@ -70,7 +70,8 @@ function rowsKeyboard(rows: { text: string; data: string }[][]): InlineKeyboard 
   rows.forEach((row, index) => {
     if (index > 0) keyboard.row();
     for (const button of row) {
-      if (button.data.startsWith("url:")) keyboard.url(button.text, button.data.slice(4));
+      if (button.data.startsWith("web:")) keyboard.webApp(button.text, button.data.slice(4));
+      else if (button.data.startsWith("url:")) keyboard.url(button.text, button.data.slice(4));
       else keyboard.text(button.text, button.data);
     }
   });
