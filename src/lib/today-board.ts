@@ -12,7 +12,11 @@ import { scheduleReminder } from "./reminders";
 import { getSettings, updateSettings } from "./settings";
 import { clockOf, inDayOrder, OPEN_STATUSES, type Task } from "./tasks";
 import { habitStats, isHabit } from "./habits";
-import { dayBounds, formatTime, localDate, parseLocalDateTime, TIMEZONE } from "./time";
+import { dayBounds, formatTime, localDate, minuteOfDay, parseLocalDateTime, TIMEZONE } from "./time";
+import { cycleMorningLine } from "./cycle";
+import { currentGoals } from "./memory-rules";
+import { coachForBrief } from "./coach";
+import { clashLinesFor } from "./brain/checks";
 
 /**
  * The pinned "Today" message, sent as a Telegram rich message. Every task
@@ -148,10 +152,27 @@ export async function boardView(day: Date): Promise<Board> {
     ...timed.flatMap((task) => [`☐ ${clockOf(task)} ${esc(task.title)}${count(task)}${bell(task)}${fire(task)}`, ...partLines(task)]),
     ...done.map((task) => `☑ <s>${doneAt(task)} ${esc(task.title)}</s>${count(task)}`),
   ];
+  // The one morning message (8 Dec): the same pinned list carries the day's header (the 12 weeks, the main priority)
+  // and footer (clashes, the coach's line, the inbox), all worked out afresh, so a refresh never loses them.
+  const morning = minuteOfDay(new Date()) < 12 * 60;
+  const [goalRows, cycleLine, coach, inboxCount] = await Promise.all([
+    db.from("memory").select("id, fact, layer, goal, mentions, confirmed_at, created_at").eq("goal", true).then((result) => (result.data ?? []) as Parameters<typeof currentGoals>[0], () => [] as Parameters<typeof currentGoals>[0]),
+    cycleMorningLine(day).catch(() => undefined),
+    morning ? coachForBrief(day) : Promise.resolve({} as { line?: string }),
+    db.from("tasks").select("id", { count: "exact", head: true }).eq("status", "inbox").then((result) => result.count ?? 0, () => 0),
+  ]);
+  const mains = [...carried, ...timed].filter((task) => task.main_priority);
+  const mainLine = mains.length ? `⭐ Main priorit${mains.length > 1 ? "ies" : "y"}: ${mains.map((task) => task.title).join(" · ")}` : undefined;
+  const clashLines = clashLinesFor(timed.filter((task) => !task.anytime && task.due_at)).map((line) => `⚠️ ${line}`);
+  const goals = currentGoals(goalRows, day).slice(0, 3).map((goal) => goal.fact);
+  const focusText = goals.length ? goals.join(" · ") : undefined;
+  const headerLines = [cycleLine, mainLine].filter((line): line is string => Boolean(line));
+  const footerLines = [...clashLines, coach.line ? `💬 ${coach.line}` : undefined, inboxCount > 0 ? `📥 ${inboxCount} in the inbox` : undefined].filter((line): line is string => Boolean(line));
+
   // The first line is what the pinned banner shows, so it is the short one.
   // The pinned banner is a separate one-line message (see postBoard), so the board leads with the date.
   const status = `Today · ${done.length}/${total} done`;
-  const html = [`<b>📋 ${esc(shortDay(day))}</b>`, i(`${done.length}/${total} done`), "", total === 0 ? "Nothing is due today, sir." : lines.join("\n")].join("\n");
+  const html = [`<b>📋 ${esc(shortDay(day))}</b>`, i(`${done.length}/${total} done`), ...(morning || focusText || headerLines.length ? ["", [morning ? "Good morning, sir." : undefined, focusText ? `🎯 Focus: ${focusText}` : undefined, ...headerLines].filter(Boolean).map((line) => esc(line!)).join("\n")] : []), "", total === 0 ? "Nothing is due today, sir." : lines.join("\n"), ...(footerLines.length ? ["", footerLines.map(esc).join("\n")] : [])].join("\n");
 
   // One full-width button per open task, in the same order as the list; its open parts follow it, indented.
   const keyboard = new InlineKeyboard();
@@ -167,6 +188,7 @@ export async function boardView(day: Date): Promise<Board> {
     ...(parts.get(task.id) ?? []).filter((part) => !part.done).map((part) => ({ text: `   ↳ ☐ ${clip(part.title, 30)}`, data: `st:${part.id}` })),
   ]).slice(0, MAX_BUTTONS);
   for (const button of plainButtons) keyboard.text(button.text, button.data).row();
+  if (carried.length) keyboard.text("📅 Overdue → tomorrow", "td:all").row();
   // Telegram has no long-press menu on a message, so adding lives in a last row of its own.
   keyboard.text("➕ Add", "td:add");
   // The guided weekly planning, one tap away (26 Nov).
@@ -196,6 +218,11 @@ export async function boardView(day: Date): Promise<Board> {
     blocks: [{ type: "paragraph", text: [{ type: "bold", text: when }, `  ${task.title}${count(task)}${bell(task)}${fire(task)}   `, tick(`td:${task.id}`)] as RichText }, ...partsOf(task)],
     has_checkbox: true,
   });
+  // An overdue line: done, or on to tomorrow, each one tap.
+  const overdueItem = (task: Task): Item => ({
+    blocks: [{ type: "paragraph", text: [{ type: "bold", text: `${weekday(new Date(task.due_at!))} ${clockOf(task)}` }, `  ${task.title}${count(task)}${bell(task)}${fire(task)}   `, tick(`td:${task.id}`), "  ", tick(`td:tom:${task.id}`, "→ Tomorrow")] as RichText }, ...partsOf(task)],
+    has_checkbox: true,
+  });
   const doneItem = (task: Task): Item => ({
     blocks: [{ type: "paragraph", text: [{ type: "strikethrough", text: `${doneAt(task)}  ${task.title}` }, `${count(task)}   `, tick(`td:${task.id}`, "↩ Undo")] as RichText }],
     has_checkbox: true,
@@ -208,8 +235,9 @@ export async function boardView(day: Date): Promise<Board> {
   const sections: RichBlock[] = [];
   if (total === 0) sections.push({ type: "paragraph", text: "Nothing is due today, sir." });
   if (carried.length) {
-    sections.push({ type: "heading", size: 4, text: "⚠️ From earlier days" });
-    sections.push({ type: "list", items: carried.map((task) => openItem(task, `${weekday(new Date(task.due_at!))} ${clockOf(task)}`)) } as RichBlock);
+    sections.push({ type: "heading", size: 4, text: "⚠️ Overdue" });
+    sections.push({ type: "list", items: carried.map(overdueItem) } as RichBlock);
+    if (carried.length > 1) sections.push({ type: "paragraph", text: [tick("td:all", "📅 All overdue → tomorrow")] as RichText });
   }
   if (timed.length) {
     sections.push({ type: "heading", size: 4, text: "To do" });
@@ -226,7 +254,11 @@ export async function boardView(day: Date): Promise<Board> {
     blocks: [
       { type: "heading", size: 2, text: `📋 ${shortDay(day)}` },
       { type: "paragraph", text: [bar(done.length, total), "  ", { type: "italic", text: `${done.length}/${total} done` }] as RichText },
+      ...(morning ? [{ type: "paragraph", text: "Good morning, sir." } as RichBlock] : []),
+      ...(focusText ? [{ type: "paragraph", text: ["🎯 ", { type: "bold", text: "Focus" }, `: ${focusText}`] as RichText } as RichBlock] : []),
+      ...(headerLines.length ? [{ type: "paragraph", text: headerLines.join("\n") } as RichBlock] : []),
       ...sections,
+      ...(footerLines.length ? [{ type: "paragraph", text: footerLines.join("\n") } as RichBlock] : []),
       { type: "buttons", buttons: lastRow },
     ],
     skip_entity_detection: true,

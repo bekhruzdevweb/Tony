@@ -680,6 +680,22 @@ describe("Layered memory: this week, this month, always", () => {
     expect(brief).toContain('{"type":"paragraph","text":"Good morning, sir."},{"type":"paragraph","text":["🎯 ",{"type":"bold","text":"Focus"},": IELTS prep is my priority · Grammar series"]}');
     expect(brief).not.toMatch(/Old focus|Be patient/);
   });
+  it("the morning is one message: the greeting, what is overdue with Done and Tomorrow, and the day by time", async () => {
+    vi.setSystemTime(at("2026-11-22T08:00"));
+    task({ title: "Call the bank", due_at: "2026-11-20T10:00" });
+    task({ title: "Message teacher", due_at: "2026-11-19T10:00" });
+    task({ title: "Post stories", due_at: "2026-11-22T12:00" });
+    const { bot, sent } = anyBot();
+    await runBriefs(bot, 42, await getSettings(), new Date());
+    const morning = sent.filter((text) => text.includes("Good morning"));
+    expect(morning).toHaveLength(1);
+    expect(morning[0]).toContain("⚠️ Overdue");
+    expect(morning[0]).toContain("Call the bank");
+    expect(morning[0]).toContain("Post stories");
+    expect(morning[0]).toMatch(/td:tom:\d+/);
+    expect(morning[0]).toContain("td:all");
+    expect(sent.join("\n")).not.toContain("Still open");
+  });
 
   it("Sunday 21:30: what held moves up, what went stale is dropped, always notes untouched; the summary, and ↩ keeps what was dropped", async () => {
     const held = keep("IELTS prep is my priority", "week", "2026-11-16T09:00", { goal: true, mentions: 2, confirmed: "2026-11-19T09:00" });

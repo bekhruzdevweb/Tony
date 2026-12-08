@@ -172,6 +172,22 @@ async function morningBrief(bot: Bot, chatId: number, settings: Settings, now: D
 
   // Yesterday's brief and plan make way for today's.
   await retire({ kinds: ["brief:morning", "plan"] }, now);
+  // One message (8 Dec: the brief and the list came as two, and the brief was a wall of text): the pinned Today list
+  // carries the greeting, the 12 weeks, the main priority, what is overdue with its buttons, the day by time, and the
+  // footer. Only if that cannot be sent does the older brief below go out.
+  if ("today_message_id" in settings) {
+    try {
+      const boardId = await postBoard(bot, chatId, now);
+      await record(now, boardId, MORNING);
+      if (carried.length) await logEvent("followup", { task_ids: carried.map((task) => task.id), brief: true });
+      const spoken = spokenBrief(view.open, view.overdue.length, coach.line, settings.timezone);
+      const voiceId = await sayAloud(bot, chatId, spoken, "brief", { now, silent: true });
+      if (voiceId !== undefined) await track(voiceId, "brief:morning");
+      return 1;
+    } catch (error) {
+      console.error("The morning list could not be sent; sending the written brief:", error);
+    }
+  }
   // The brief is the summary; the ticking is done on the pinned Today message that follows it.
   // (Until the board's database update is applied, the brief keeps its own tick boxes.)
   const boardReady = "today_message_id" in settings;

@@ -64,7 +64,7 @@ import { keepDropped } from "./memory-review";
 import { memoryPage } from "./memory-rules";
 import { dayFromText } from "./schedule";
 import { closestCommand, connectTelegram, HELP, knownCommand, TODAY_ALIASES } from "./telegram-setup";
-import { addMinutes, formatTime, hisTomorrow, localDate, parseLocalDateTime, TIMEZONE, toWholeMinute } from "./time";
+import { addMinutes, dayBounds, formatTime, hisTomorrow, localDate, parseLocalDateTime, TIMEZONE, toWholeMinute } from "./time";
 import { BoardNotReady, postBoard, shortLabel, toggleFromBoard } from "./today-board";
 import { flipTick, hasTaskList, LIST_TICK, withoutTicks, withTicks } from "./list-ticks";
 import { habitsView } from "./habit-view";
@@ -457,7 +457,20 @@ export function getBot(): Bot | undefined {
       }
       let toast = "My apologies, sir. That did not go through.";
       try {
-        toast = await toggleFromBoard(Number(what));
+        if (what === "all" || what.startsWith("tom:")) {
+          // An overdue line's "→ Tomorrow", or the one button for all of them: plain code, then the board redraws itself.
+          const ids = what === "all"
+            ? (((await requireDb().from("tasks").select("id, due_at").in("status", OPEN_STATUSES).lt("due_at", dayBounds(new Date()).start.toISOString())).data ?? []) as { id: number }[]).map((row) => row.id)
+            : [Number(what.slice(4))];
+          let moved = 0;
+          for (const id of ids) {
+            const outcome = await runAction("tomorrow", id, undefined);
+            // A task with no day of its own comes back as a question with its times: it is his to answer.
+            if (outcome.keyboard && outcome.text) await say(ctx, outcome.text, { keyboard: outcome.keyboard, kind: outcome.waiting ? "prompt" : "confirmation", taskId: id, deleteAfter: outcome.waiting ? undefined : hoursFromNow(CONFIRMATION_HOURS) });
+            else moved++;
+          }
+          toast = moved ? `📅 ${moved === 1 ? "Moved" : `${moved} moved`} to tomorrow, sir.` : "Already settled, sir.";
+        } else toast = await toggleFromBoard(Number(what));
       } finally {
         await ctx.answerCallbackQuery({ text: toast }).catch(() => undefined);
       }
