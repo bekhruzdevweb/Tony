@@ -1054,13 +1054,9 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
         await endWeekTalk();
         return { ok: true, ended: true };
       }
-      const facts = await startReplanTalk(now);
-      return {
-        ok: true,
-        facts,
-        how: REPLAN_RULES,
-        note: "Reply now in at most four short lines: where the week stands in one or two lines (how much is overdue, which days are full or free), then one question: what matters most to get done this week? No list of tasks.",
-      };
+      const { facts, card } = await startReplanTalk(now);
+      // The card is his answer (built in code, shown with its buttons); the model says nothing more this turn.
+      return { ok: true, facts, how: REPLAN_RULES, card, note: "The week card is shown to him with its question and buttons. Say nothing more now." };
     }
 
     case "week_goal": {

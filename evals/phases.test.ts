@@ -181,6 +181,23 @@ describe("Phase O: references and areas", () => {
   });
 });
 
+// ── 10 Dec: /clean leaves only the pinned Today list ──
+describe("10 Dec: /clean cleans the whole chat", () => {
+  it("only the pinned Today list stays: yesterday's unanswered reminders go too ('it's not fully cleaning the chat')", async () => {
+    const open = task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T13:00" });
+    state.db.rows("settings")[0].today_message_id = 900;
+    state.db.insert("reminders", { task_id: open.id, fire_at: at("2026-12-09T13:00").toISOString(), kind: "nudge", attempt: 1, state: "sent", sent_at: at("2026-12-09T13:00").toISOString(), telegram_message_id: 905 });
+    const deleted: number[] = [];
+    const bot = { api: { getChat: async () => ({ pinned_message: { message_id: 900 } }), deleteMessages: async (_chat: number, ids: number[]) => (deleted.push(...ids), true) } };
+    vi.setSystemTime(at("2026-12-10T04:20"));
+    const { sweepChat } = await import("../src/lib/sweep");
+    const result = await sweepChat(bot as never, 42, 910, new Date());
+    expect(deleted).toContain(905);
+    expect(deleted).not.toContain(900);
+    expect(result.kept).toBe(1);
+  });
+});
+
 // ── Phase P (25 Nov): the weekly planner. Outcomes he chooses, five at most; a waiting task placed on a day ──
 describe("Phase P: the weekly planner", () => {
   it("'my goals this week: launch the website, study 10 hours': two outcomes on this week, shown to Tony next time; a sixth is refused", async () => {
@@ -205,17 +222,38 @@ describe("Phase P: the weekly planner", () => {
 
   it("10 Dec 04:03 'can we replan my week, let's discuss it': a talk about the week, not a printed week plan", async () => {
     const ielts = task({ title: "IELTS line graph study", due_at: "2026-12-08T07:00" });
+    task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00" });
+    task({ title: "Daily stretching", due_at: "2026-12-04T16:45", repeat_rule: "daily" });
     const podcast = task({ title: "Watch: AI agents podcast", due_at: "2026-12-11T14:15" });
     state.db.insert("tasks", { title: "Fajr", kind: "prayer", status: "todo", due_at: at("2026-12-11T06:46").toISOString() });
-    const told = await run("can we replan my week? let's discuss it", "2026-12-10T04:03", [tools(["week_talk", { action: "start" }]), says("One task is overdue and Friday has the podcast. What matters most to get done this week?")]);
+    const told = await run("can we replan my week? let's discuss it", "2026-12-10T04:03", [tools(["week_talk", { action: "start" }])]);
     expect(told.thought?.planId).toBeUndefined();
     expect(state.db.rows("plans")).toHaveLength(0);
+    // 10 Dec 04:18: the first answer was two paragraphs of prose. The card is built in code: a heading, the counts on
+    // one line, the overdue that matter most as a ticking list (one-off tasks before the ones that come round anyway),
+    // and one question whose likely answers are buttons.
+    expect(told.thought?.reply).toBe(
+      [
+        "### 🗓 Your week · Thu 10 – Sun 13 Dec",
+        "⚠️ **3 overdue** · Today **0** · Fri **1** · Sat **0** · Sun **0**",
+        "",
+        "### Overdue that matter most",
+        "- [ ] IELTS line graph study",
+        "- [ ] Launch beginner and elementary course",
+        "- [ ] Daily stretching",
+        "",
+        "**What would make this week a win?** Tap one, or tell me.",
+      ].join("\n"),
+    );
+    expect(told.thought?.talk?.options).toEqual(["IELTS line graph study", "Launch beginner and elementary course"]);
     expect((state.db.rows("settings")[0].week_review as { mode?: string }).mode).toBe("replan");
     // While the talk is on, Tony sees the rest of the week as it is now, and how to talk about it.
     const { weekTalkForPrompt } = await import("../src/lib/week-review");
     const view = (await weekTalkForPrompt(at("2026-12-10T04:10")))!;
     expect(view).toContain("REPLAN TALK is on");
-    expect(view).toContain(`Overdue (1): #${ielts.id} IELTS line graph study (Tue 8 Dec).`);
+    expect(view).toContain("never paragraphs");
+    expect(view).toContain(`IELTS line graph study (Tue 8 Dec)`);
+    expect(view).toContain(`#${ielts.id} IELTS line graph study`);
     expect(view).toContain(`Fri 11 Dec: 14:15 #${podcast.id} Watch: AI agents podcast.`);
     expect(view).not.toContain("Fajr");
     // "That's it, the week is sorted": the talk ends.
@@ -571,7 +609,7 @@ describe("e) Safety and monitoring", () => {
     vi.setSystemTime(at("2026-11-21T10:40"));
     await runTick(bot as never, 42, new Date());
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatch(/I was offline from <b>09:10<\/b> to <b>10:40<\/b>, sir\. Missed meanwhile:\n1\. <b>Call the bank<\/b> \(10:00\)\n2\. <b>Post stories<\/b> \(10:30\)/);
+    expect(sent[0]).toBe("I was offline from <b>09:10</b> to <b>10:40</b>, sir. Missed meanwhile:\n• 10:00 · Call the bank\n• 10:30 · Post stories");
     expect(state.db.rows("reminders").every((row) => row.state === "sent")).toBe(true);
   });
   it("reminders within 15 minutes go out as one message", async () => {
@@ -720,6 +758,19 @@ describe("Layered memory: this week, this month, always", () => {
     expect(morning[0]).toMatch(/td:tom:\d+/);
     expect(morning[0]).toContain("td:all");
     expect(sent.join("\n")).not.toContain("Still open");
+  });
+  it("10 Dec: the new morning takes yesterday's unanswered reminders and questions with it; today's stay", async () => {
+    vi.setSystemTime(at("2026-11-22T08:00"));
+    task({ title: "Call the bank", due_at: "2026-11-21T13:00" });
+    const yesterday = state.db.insert("chat_messages", { message_id: 777, kind: "reminder", created_at: at("2026-11-21T13:00").toISOString(), deleted_at: null, protected: false, delete_after: null });
+    const question = state.db.insert("chat_messages", { message_id: 778, kind: "prompt", created_at: at("2026-11-21T20:00").toISOString(), deleted_at: null, protected: false, delete_after: null });
+    const today = state.db.insert("chat_messages", { message_id: 779, kind: "reminder", created_at: at("2026-11-22T07:00").toISOString(), deleted_at: null, protected: false, delete_after: null });
+    const { bot } = anyBot();
+    await runBriefs(bot, 42, await getSettings(), new Date());
+    const row = (id: unknown) => state.db.rows("chat_messages").find((entry) => entry.id === id)!;
+    expect(row(yesterday.id).delete_after).toBeTruthy();
+    expect(row(question.id).delete_after).toBeTruthy();
+    expect(row(today.id).delete_after ?? null).toBeNull();
   });
 
   it("Sunday 21:30: what held moves up, what went stale is dropped, always notes untouched; the summary, and ↩ keeps what was dropped", async () => {

@@ -1101,6 +1101,23 @@ export function getBot(): Bot | undefined {
       return;
     }
 
+    // An answer tapped on the week talk's card ("wt:<n>" or "wt:other"): the card keeps its words and its ✓ Done
+    // lines, only its answer buttons go, and the talk goes on from his choice.
+    if (payload.startsWith("wt:")) {
+      const pick = payload.slice(3);
+      const { pending_choices: pending } = await getSettings();
+      await ctx.answerCallbackQuery(pick === "other" ? { text: "Tell me in your words, sir." } : undefined).catch(() => undefined);
+      await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => undefined);
+      if (pick === "other") {
+        await updateSettings({ pending_note: `In the week talk you asked him: "${pending?.question ?? "What would make this week a win?"}". He will answer in his own words; his next message is that answer.`, pending_note_at: new Date().toISOString() });
+        return;
+      }
+      const chosen = pending?.options[Number(pick)];
+      if (!chosen) return;
+      await answer(ctx, chosen, { note: `In the week talk he tapped "${chosen}" as his answer to "${pending!.question}". Take it as one of what matters most this week (an outcome: add it with week_goal if it is not one already) and carry on the talk: the next step, one question.` });
+      return;
+    }
+
     if (payload.startsWith("ch:")) {
       await ctx.answerCallbackQuery().catch(() => undefined);
       const { pending_choices: pending } = await getSettings();
@@ -1557,6 +1574,14 @@ export function getBot(): Bot | undefined {
       // Offers under the reply, acted on in plain code when tapped: a task suggested in conversation,
       // or a link he sent (now summarised) to save or to turn into a task.
       let keyboard = await offerButtons(offerIds ?? [], options.link, fetched ?? [], reply);
+      // The week talk's card (10 Dec): his likely answers as buttons, one tap each, and a way to say it in his words.
+      if (thought.talk) {
+        const talkKeyboard = new InlineKeyboard();
+        thought.talk.options.forEach((option, index) => talkKeyboard.text(option, `wt:${index}`).row());
+        talkKeyboard.text("✏️ Something else", "wt:other");
+        keyboard = talkKeyboard;
+        await updateSettings({ pending_choices: { question: thought.talk.question, options: thought.talk.options } }).catch(() => undefined);
+      }
       // Every part ticked: [✓ Mark done] [Not yet], never done without asking.
       if (thought.askComplete) keyboard = completeKeyboard(thought.askComplete.taskId);
       // A day he named without a time: the free slots, best first (⭐), and [✏️ Other time];

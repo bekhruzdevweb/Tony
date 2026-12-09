@@ -80,20 +80,70 @@ export async function replanFacts(now = new Date()): Promise<string> {
   return lines.join("\n");
 }
 
+/** The talk's opening card: built in code, so it always looks the same and uses Telegram's own pieces. */
+export type TalkCard = { markdown: string; question: string; options: string[] };
+
+const weekdayShort = (day: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Tashkent", weekday: "short" }).format(parseLocalDateTime(`${day}T12:00`)!);
+/** A button's words: whole words only, about one line on a phone. */
+const label = (text: string, max = 40) => {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max - 1);
+  return `${(cut.lastIndexOf(" ") > max / 2 ? cut.slice(0, cut.lastIndexOf(" ")) : cut).trimEnd()}…`;
+};
+
+/**
+ * The week at a glance, for the start of the talk (10 Dec 04:18: the first answer was two paragraphs of prose,
+ * "where is the Telegram's feature here?"): a heading, the counts on one line, the overdue that matter most as a
+ * ticking list (each gets ✓ Done), and one question with tappable answers.
+ */
+export async function replanCard(now = new Date()): Promise<TalkCard> {
+  const db = requireDb();
+  const today = localDate(now);
+  const monday = weekStart(today);
+  const sunday = shiftDay(monday, 6);
+  const [open, goals, cycle] = await Promise.all([db.from("tasks").select().in("status", OPEN_STATUSES).limit(500), weekGoals(now).catch(() => []), currentCycle(now).catch(() => undefined)]);
+  const tasks = ((open.data ?? []) as Task[]).filter((task) => task.kind !== "prayer");
+  const on = (day: string) => tasks.filter((task) => task.due_at && localDate(new Date(task.due_at)) === day).length;
+  const overdue = tasks.filter((task) => task.due_at && localDate(new Date(task.due_at)) < today);
+  // What matters most: his main priorities, one-off tasks before the ones that come round anyway, urgent first, oldest first.
+  const top = [...overdue]
+    .sort((x, y) => Number(Boolean(y.main_priority)) - Number(Boolean(x.main_priority)) || Number(Boolean(x.repeat_rule)) - Number(Boolean(y.repeat_rule)) || x.priority - y.priority || x.due_at!.localeCompare(y.due_at!))
+    .slice(0, 3);
+  const outcomes = goals.filter((goal) => goal.week_start === monday && !goal.done);
+  const twelve = cycle && cycle.status.state === "running" ? cycle.goals.filter((goal) => !goal.done) : [];
+
+  const days: string[] = [];
+  for (let day = today; day <= sunday; day = shiftDay(day, 1)) days.push(day);
+  const counts = days.map((day) => `${day === today ? "Today" : weekdayShort(day)} **${on(day)}**`).join(" · ");
+  const lines = [`### 🗓 Your week · ${today.slice(0, 7) === sunday.slice(0, 7) ? dayName(today).replace(/ \w+$/, "") : dayName(today)} – ${dayName(sunday)}`, `${overdue.length ? `⚠️ **${overdue.length} overdue** · ` : "✅ Nothing overdue · "}${counts}`];
+  if (twelve.length) lines.push(`🎯 12 weeks: ${twelve.map((goal) => `**${goal.title}**`).join(" · ")}`);
+  if (outcomes.length) lines.push(`🏁 This week: ${outcomes.map((goal) => `**${goal.title}**`).join(" · ")}`);
+  if (top.length) lines.push("", "### Overdue that matter most", ...top.map((task) => `- [ ] ${task.title}`));
+
+  // The answers he is likely to give, as buttons: his outcomes if he chose them; otherwise his 12-week goals and
+  // the overdue things that matter most.
+  const question = outcomes.length ? "Which of these comes first this week?" : "What would make this week a win?";
+  const pool = outcomes.length ? outcomes.map((goal) => goal.title) : [...twelve.map((goal) => goal.title), ...top.filter((task) => !task.repeat_rule).map((task) => task.title)];
+  const options = [...new Set(pool.map((title) => label(title)))].slice(0, 3);
+  lines.push("", `**${question}** ${options.length ? "Tap one, or tell me." : "Tell me in a few words."}`);
+  return { markdown: lines.join("\n"), question, options };
+}
+
 /** He wants to rethink the rest of the week by talking it through: the facts go into Tony's view for a few hours. */
-export async function startReplanTalk(now = new Date()): Promise<string> {
-  const facts = await replanFacts(now);
+export async function startReplanTalk(now = new Date()): Promise<{ facts: string; card: TalkCard }> {
+  const [facts, card] = await Promise.all([replanFacts(now), replanCard(now)]);
   await updateSettings({ week_review: { at: now.toISOString(), facts, mode: "replan" } } as never);
-  return facts;
+  return { facts, card };
 }
 
 /** How Tony talks while he replans the week with him. */
 export const REPLAN_RULES = [
-  "REPLAN TALK is on: he is rethinking the rest of his week with you, by talking, like with a coach. You are not a scheduler printing a plan.",
-  "- A few lines per reply and one question at a time. Never send the whole week, a table or a day-by-day list, and never call plan, unless he hands it over in so many words (\"just plan it\", \"you decide\", \"fill the week\").",
-  "- Go step by step: first what matters most this week (his outcomes; if he has none, ask for one to three), then the overdue pile (name the two or three that matter, ask: do them this week, park, or drop?), then where the big things go.",
+  "REPLAN TALK is on: he is rethinking the rest of his week with you, by talking, like with a coach. You are not a scheduler printing a plan. He has already seen the week card (the counts, the overdue that matter most, and the question what would make the week a win).",
+  "- Write for Telegram, never paragraphs: one point per line, at most five lines, bold only the key word or number. His tasks always as a task list (\"- [ ] Title\", one per line, by their titles; Tony adds ✓ Done to each), never inside a sentence. End with one question on its own line, in bold.",
+  "- When the answers to your question can be guessed (do it this week, park it, drop it; a day; which of two tasks), call ask with two to four short options so he can tap. Only ask's question is shown, so put the one or two lines you want to say before the question inside it.",
+  "- Go step by step: what matters most this week (his outcomes; if he names some, add them with week_goal), then the overdue pile (two or three at a time: this week, park, or drop?), then where the big things go.",
   "- Suggest concretely, with a reason (\"Friday morning is free: the IELTS study could go there\"), and change only what he agrees to. When he decides, do it at once with the task tools (update_task, big3, week_goal; drop only with his tap) and confirm in one line.",
-  "- When the main points are settled, sum up in two or three lines and ask if anything else should move.",
+  "- Never send the whole week, a table or a day-by-day list, and never call plan unless he hands it over in so many words (\"just plan it\", \"you decide\", \"fill the week\"). When the main points are settled, sum up in two or three lines.",
 ].join("\n");
 
 /** Tony's prompt while a talk is on: the facts and how to talk. Nothing otherwise (and nothing before migration 0037). */

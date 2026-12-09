@@ -3,7 +3,7 @@ import { currentGoals } from "./memory-rules";
 import "server-only";
 import { InlineKeyboard, type Bot } from "grammy";
 import { runAction } from "./actions";
-import { retire, sendHtml, track, type MessageKind } from "./chat-log";
+import { retire, retireBefore, sendHtml, track, type MessageKind } from "./chat-log";
 import { markdownToHtml, sendRich } from "./rich";
 import { stillOpenSection } from "./followups";
 import { logEvent } from "./events";
@@ -172,6 +172,9 @@ async function morningBrief(bot: Bot, chatId: number, settings: Settings, now: D
 
   // Yesterday's brief and plan make way for today's.
   await retire({ kinds: ["brief:morning", "plan"] }, now);
+  // And everything else of yesterday's that waited on a task: its reminders, questions and the evening review. Each
+  // task still open is on the new list, what is overdue under ⚠️ Overdue with ✓ Done and → Tomorrow.
+  await retireBefore(["reminder", "stale", "prompt", "brief:evening", "confirmation"], start, now);
   // One message (8 Dec: the brief and the list came as two, and the brief was a wall of text): the pinned Today list
   // carries the greeting, the 12 weeks, the main priority, what is overdue with its buttons, the day by time, and the
   // footer. Only if that cannot be sent does the older brief below go out.

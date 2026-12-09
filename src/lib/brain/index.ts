@@ -191,6 +191,8 @@ export async function think(
   changed?: number[];
   /** Every change was done, dropped or moved, and nothing else happened: its confirmation can go soon. */
   settled?: boolean;
+  /** The week talk began: its card (built in code) is the reply, its likely answers are buttons. */
+  talk?: { markdown: string; question: string; options: string[] };
 }> {
   const { channel = "telegram", now = new Date(), context: note, part, rejected = [], held = [] } = options;
   const tools: string[] = [];
@@ -203,6 +205,7 @@ export async function think(
   const plansByDay = new Map<string, number>();
   const planIdsOf = () => [...plansByDay].sort(([x], [y]) => x.localeCompare(y)).map(([, id]) => id);
   let choices: { question: string; options: string[] } | undefined;
+  let talk: { markdown: string; question: string; options: string[] } | undefined;
   // Saved photos or files he asked to see again.
   let mediaIds: number[] | undefined;
   const offerIds: number[] = [];
@@ -332,6 +335,7 @@ export async function think(
             plansByDay.delete(planned);
             plansByDay.set(planned, planId);
           }
+          if (call.function.name === "week_talk" && (outcome as { card?: unknown }).card) talk = (outcome as unknown as { card: NonNullable<typeof talk> }).card;
           if (call.function.name === "media" && Array.isArray((outcome as { media_ids?: unknown }).media_ids)) mediaIds = (outcome as unknown as { media_ids: number[] }).media_ids;
           if (call.function.name === "ask") {
             // Only times that are actually free are offered as buttons.
@@ -423,6 +427,11 @@ export async function think(
     }
     if (choices) {
       reply = tidyReply(choices.question, [...taskIds]) || choices.question;
+      break;
+    }
+    // The week talk's card is the whole answer this turn.
+    if (talk) {
+      reply = talk.markdown;
       break;
     }
     // Several proposals in one turn are one question with one ✓ (23 Nov 04:18: thirteen removals were
@@ -788,7 +797,7 @@ export async function think(
   const settling = (change: { tool: DoneAction["tool"]; wrote?: Record<string, unknown> }) =>
     change.tool === "complete_task" || (change.tool === "update_task" && Boolean(change.wrote) && Object.keys(change.wrote!).every((key) => ["status", "due_at", "day"].includes(key)));
   const settled = changes.size > 0 && [...changes.values()].every(settling) && saved.length + remembered.length + forgotten.length + routineSet.length + ruleLines.length === 0 && !clash && !slot && !proposal;
-  return { reply, tools, titles, planId, ...(plansByDay.size > 1 ? { planIds: planIdsOf() } : {}), choices, mediaIds, offerIds: offerIds.filter(Number.isFinite), fetched, clash, askComplete, slot, areaAsk, proposal, sendItems, showRules, showUndo, libraryChoices, changed: [...changes.keys()], settled };
+  return { talk, reply, tools, titles, planId, ...(plansByDay.size > 1 ? { planIds: planIdsOf() } : {}), choices, mediaIds, offerIds: offerIds.filter(Number.isFinite), fetched, clash, askComplete, slot, areaAsk, proposal, sendItems, showRules, showUndo, libraryChoices, changed: [...changes.keys()], settled };
 }
 
 /** A day he named, without a time: he is asked (best first), Tony's own pick for an "auto" kind, or two halves offered. */

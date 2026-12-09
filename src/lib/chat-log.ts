@@ -229,6 +229,16 @@ export function retire(which: { kinds?: MessageKind[]; taskId?: number; exceptMe
 }
 
 /**
+ * A new day: Tony's messages of these kinds from before `before` are marked to go on the next tick (10 Dec:
+ * Wednesday's unanswered reminders were still in the chat on Thursday, under the new day's list).
+ */
+export function retireBefore(kinds: MessageKind[], before: Date, now = new Date()): Promise<void> {
+  return quietly("retireBefore", () =>
+    requireDb().from("chat_messages").update({ delete_after: now.toISOString() }).in("kind", kinds).lt("created_at", before.toISOString()).is("deleted_at", null).eq("protected", false),
+  );
+}
+
+/**
  * Removes one message now (his command, once it has been handled). If
  * Telegram cannot be reached, the message is left to the next tick instead.
  */

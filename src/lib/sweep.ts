@@ -3,7 +3,6 @@ import type { Bot } from "grammy";
 import { track } from "./chat-log";
 import { requireDb } from "./db";
 import { firstSight } from "./dedupe";
-import { OPEN_STATUSES } from "./tasks";
 
 /**
  * /clean: a sweep of the whole recent chat, in plain code (no AI).
@@ -13,8 +12,7 @@ import { OPEN_STATUSES } from "./tasks";
  * every message he is allowed to (a bot may delete any message in its
  * private chat for 48 hours). Numbers that are already gone are skipped.
  *
- * Kept: the pinned Today board (and whatever else is pinned), reminders
- * still waiting for a tap, and the latest morning brief.
+ * Kept: the pinned Today board and whatever else is pinned; nothing else.
  */
 const SWEEP_SPAN = 500;
 const BATCH = 100;
@@ -31,37 +29,21 @@ const SWEEP_ONCE_ID = -20261120;
 
 export type SweepResult = { deleted: number; kept: number; from: number; to: number };
 
-/** Message numbers that must survive a sweep. */
+/**
+ * Message numbers that must survive a sweep: only the pinned Today list (and its one-line status), and whatever
+ * is pinned. Everything else goes, unanswered reminders included (10 Dec: /clean left yesterday's "is still
+ * waiting" reminders and the 15:00 pair standing, "it's not fully cleaning the chat"): each open task is on the
+ * pinned list with its ✓, and what is still overdue is under ⚠️ Overdue there.
+ */
 async function keepers(bot: Bot, chatId: number): Promise<Set<number>> {
-  const db = requireDb();
   const keep = new Set<number>();
   const add = (id: unknown) => {
     if (id !== null && id !== undefined && Number.isFinite(Number(id))) keep.add(Number(id));
   };
-
-  const [settings, waiting, brief, briefVoice] = await Promise.all([
-    db.from("settings").select("*").limit(1).maybeSingle(),
-    // Reminders sent and not yet answered, for tasks that are still open.
-    db.from("reminders").select("telegram_message_id, task_id").eq("state", "sent").not("telegram_message_id", "is", null),
-    // The latest morning brief (briefs are recorded with attempt 0 for the morning).
-    db.from("reminders").select("telegram_message_id").eq("kind", "brief").eq("attempt", 0).not("telegram_message_id", "is", null).order("fire_at", { ascending: false }).limit(1),
-    // Its spoken version, if there was one.
-    db.from("chat_messages").select("message_id").eq("kind", "brief:morning").is("deleted_at", null),
-  ]);
-  for (const query of [settings, waiting, brief, briefVoice]) if (query.error) throw new Error(`sweep: ${query.error.message}`);
-
+  const settings = await requireDb().from("settings").select("*").limit(1).maybeSingle();
+  if (settings.error) throw new Error(`sweep: ${settings.error.message}`);
   add((settings.data as { today_message_id: number | null } | null)?.today_message_id);
   add((settings.data as { today_status_id?: number | null } | null)?.today_status_id);
-  const sent = (waiting.data ?? []) as { telegram_message_id: number; task_id: number | null }[];
-  const taskIds = [...new Set(sent.map((row) => row.task_id).filter((id): id is number => id !== null))];
-  if (taskIds.length > 0) {
-    const open = await db.from("tasks").select("id").in("id", taskIds).in("status", OPEN_STATUSES);
-    if (open.error) throw new Error(`sweep: ${open.error.message}`);
-    const openIds = new Set((open.data as { id: number }[]).map((task) => Number(task.id)));
-    for (const row of sent) if (row.task_id !== null && openIds.has(Number(row.task_id))) add(row.telegram_message_id);
-  }
-  for (const row of (brief.data ?? []) as { telegram_message_id: number }[]) add(row.telegram_message_id);
-  for (const row of (briefVoice.data ?? []) as { message_id: number }[]) add(row.message_id);
 
   // Whatever is pinned in the chat right now, even if Tony did not pin it.
   const pinned = await bot.api.getChat(chatId).then(

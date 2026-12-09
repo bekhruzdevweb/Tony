@@ -202,11 +202,12 @@ export async function runTick(
     const missed = reminders.filter((reminder) => reminder.task && OPEN_STATUSES.includes(reminder.task.status) && !isPrayer(reminder.task) && reminder.kind !== "stale" && new Date(reminder.fire_at).getTime() >= away.from.getTime() && new Date(reminder.fire_at).getTime() <= now.getTime() - 5 * 60_000);
     const tasks = [...new Map(missed.map((reminder) => [reminder.task!.id, reminder.task!])).values()];
     if (tasks.length >= 2) {
-      const lines = tasks.slice(0, 8).map((task, index) => `${index + 1}. ${b(task.title)}${task.due_at ? ` (${formatTime(new Date(task.due_at))})` : ""}`);
+      // The same two buttons a task as every reminder (10 Dec): ✓ with its name, and Later for its choices.
+      const lines = tasks.slice(0, 8).map((task) => `• ${task.due_at ? `${formatTime(new Date(task.due_at))} · ` : ""}${esc(task.title)}`);
       const keyboard = new InlineKeyboard();
       tasks.slice(0, 8).forEach((task, index) => {
         if (index > 0) keyboard.row();
-        keyboard.text(`✓ ${index + 1}`, `fu:done:${task.id}`).text(`⏰ ${index + 1}`, `fu:later:${task.id}`).text(`📅 ${index + 1}`, `fu:tom:${task.id}`);
+        keyboard.text(`✓ ${task.title.length > 26 ? `${task.title.slice(0, 25).trimEnd()}…` : task.title}`, `fu:done:${task.id}`).text("Later", `fu:menu:${task.id}`);
       });
       const text = `I was offline from ${b(formatTime(away.from))} to ${b(formatTime(now))}, sir. Missed meanwhile:\n${lines.join("\n")}`;
       const messageId = await sendHtml(bot, chatId, text, { keyboard }).catch(() => undefined);
@@ -214,7 +215,7 @@ export async function runTick(
         for (const reminder of missed) {
           await db.from("reminders").update({ state: "sent", sent_at: new Date().toISOString(), telegram_message_id: messageId, claimed_at: null }).eq("id", reminder.id).eq("state", "scheduled");
         }
-        await track(messageId, "reminder");
+        await track(messageId, "reminder", { taskIds: tasks.slice(0, 8).map((task) => task.id) });
         await logMessage("tony", plain(text));
         await logEvent("catch_up", { from: away.from.toISOString(), minutes: away.minutes, tasks: tasks.map((task) => task.id) });
         result.sent++;
