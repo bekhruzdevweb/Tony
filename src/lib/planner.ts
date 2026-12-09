@@ -278,6 +278,9 @@ export async function buildPlan(options: PlanOptions): Promise<PlanResult> {
   return { nothing: "There is no free hour in the coming week." };
 }
 
+/** The reason given for a task kept at its own time of day: true, but not worth a line of its own. */
+const OWN_TIME = "its own time, as you set it";
+
 /**
  * Proposes a plan for one day (or the week from it). Stored as 'proposed';
  * applyPlan makes it real.
@@ -358,7 +361,7 @@ async function planFor(options: PlanOptions, lead?: string): Promise<PlanResult>
     const own = task.due_at ? days.map((day) => parseLocalDateTime(`${localDate(day)}T${formatTime(new Date(task.due_at!))}`)).find((at) => at && at.getTime() >= earliest.getTime()) : undefined;
     if (own) {
       const minutesOwn = task.duration_minutes || estimateMinutes(task.title);
-      items.push({ task_id: task.id, title: task.title, at: own.toISOString(), why: "its own time, as you set it" });
+      items.push({ task_id: task.id, title: task.title, at: own.toISOString(), why: OWN_TIME });
       busyTime.push({ start: own.getTime(), end: own.getTime() + minutesOwn * MINUTE, title: task.title });
       continue;
     }
@@ -461,12 +464,16 @@ export async function planView(plan: Plan, now = new Date(), mode: "view" | "adj
     .lt("due_at", dayBounds(lastDay).end.toISOString());
   if (fixedRows.error) throw new Error(`planView: ${fixedRows.error.message}`);
   const planned = new Set(plan.items.map((item) => Number(item.task_id)));
-  const fixed = (fixedRows.data as Task[]).filter((task) => !planned.has(task.id) && new Date(task.due_at!).getTime() >= now.getTime());
+  // Prayers are planned around, not listed (10 Dec: Fajr, Dhuhr, Asr … between the tasks made the week a wall of text).
+  const fixed = (fixedRows.data as Task[]).filter((task) => !planned.has(task.id) && task.kind !== "prayer" && new Date(task.due_at!).getTime() >= now.getTime());
 
+  // One line a task. A reason only where it says something: never "its own time, as you set it" under every
+  // overdue task, and none in a week plan (its "Why" is folded at the end).
+  const why = (item: PlanItem) => (plan.scope !== "week" && item.why && item.why !== OWN_TIME ? `\n      ${i(item.why)}` : "");
   type Line = { at: Date; html: string };
   const lines: Line[] = [
-    ...fixed.map((task) => ({ at: new Date(task.due_at!), html: `${code(clockOf(task))} ${esc(task.title)}${task.persistent ? " 🔔" : ""}` })),
-    ...plan.items.map((item) => ({ at: new Date(item.at), html: `${code(formatTime(new Date(item.at)))} ➕ ${b(item.title)}${item.why ? `\n      ${i(item.why)}` : ""}` })),
+    ...fixed.map((task) => ({ at: new Date(task.due_at!), html: `${task.anytime ? i("any time") : code(clockOf(task))} ${esc(task.title)}${task.persistent ? " 🔔" : ""}` })),
+    ...plan.items.map((item) => ({ at: new Date(item.at), html: `${code(formatTime(new Date(item.at)))} ➕ ${b(item.title)}${why(item)}` })),
   ].sort((x, y) => x.at.getTime() - y.at.getTime());
 
   if (plan.items.length === 0) parts.push("Nothing found a slot, sir.");

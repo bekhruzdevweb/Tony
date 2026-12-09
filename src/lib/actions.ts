@@ -218,6 +218,6 @@ export async function runAction(action: Action, taskId: number, arg: number | un
     }
 
     case "resched":
-      return { keyboard: rescheduleKeyboard(task.id) };
+      return { keyboard: rescheduleKeyboard(task) };
   }
 }

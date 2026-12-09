@@ -959,6 +959,47 @@ export function getBot(): Bot | undefined {
       const taskId = Number(id);
       const found = await requireDb().from("tasks").select().eq("id", taskId).maybeSingle();
       const task = found.data as Task | null;
+      // "Later" on a line of a grouped reminder: that task's row turns into its choices, in place. Nothing changes yet.
+      if (action === "menu") {
+        const open = task && OPEN_STATUSES.includes(task.status);
+        await ctx.answerCallbackQuery(open ? undefined : { text: "Already settled, sir." }).catch(() => undefined);
+        const choices = [
+          { text: "15 min", callback_data: `fu:snooze:${taskId}` },
+          { text: "1 hour", callback_data: `fu:hour:${taskId}` },
+          { text: "Tomorrow", callback_data: `fu:tom:${taskId}` },
+          ...(task?.repeat_rule ? [{ text: "Skip today", callback_data: `fu:skip:${taskId}` }] : []),
+        ];
+        const rows = (tapped?.reply_markup?.inline_keyboard ?? [])
+          .map((row) => (row.some((button) => "callback_data" in button && String(button.callback_data).endsWith(`:${taskId}`)) ? (open ? choices : []) : row))
+          .filter((row) => row.length > 0);
+        await ctx.editMessageReplyMarkup({ reply_markup: rows.length ? { inline_keyboard: rows } : undefined }).catch(() => undefined);
+        return;
+      }
+      // A grouped reminder (10 Dec): a tap settles that task's row only; the message keeps its own words and
+      // leaves the chat once every task in it is answered. The outcome is the note on the screen.
+      if (chatId !== undefined && tapped && (await trackedKind(tapped.message_id)) === "reminder" && ["done", "snooze", "hour", "tom", "skip"].includes(action)) {
+        let toast = "Already settled, sir.";
+        try {
+          if (task && OPEN_STATUSES.includes(task.status)) {
+            const outcome =
+              action === "done" || action === "skip"
+                ? await runAction(action, taskId, undefined)
+                : action === "tom"
+                  ? await runAction("tomorrow", taskId, undefined)
+                  : await runAction("snooze", taskId, action === "hour" ? 60 : 15);
+            if (outcome.keyboard && outcome.text) await say(ctx, outcome.text, { keyboard: outcome.keyboard, kind: outcome.waiting ? "prompt" : "confirmation", taskId, deleteAfter: outcome.waiting ? undefined : hoursFromNow(CONFIRMATION_HOURS) });
+            toast = plain(outcome.text ?? "Done, sir.").slice(0, 180);
+            if (outcome.text) await logMessage("tony", plain(outcome.text));
+          }
+        } finally {
+          await ctx.answerCallbackQuery({ text: toast }).catch(() => undefined);
+        }
+        await logEvent("task_tap", { task_id: taskId, action });
+        const rows = (tapped.reply_markup?.inline_keyboard ?? []).filter((row) => !row.some((button) => "callback_data" in button && String(button.callback_data).endsWith(`:${taskId}`)));
+        if (rows.length === 0) await deleteNow(bot, chatId, tapped.message_id);
+        else await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: rows } }).catch(() => undefined);
+        return;
+      }
       let line: string | undefined;
       let toast = "Done, sir.";
       try {

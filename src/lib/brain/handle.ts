@@ -178,10 +178,15 @@ export async function handleMessage(
     const run = async () => {
       const already = logged;
       logged = true;
-      return think(part, { channel, context, now: clock(), part: piece, logged: already, rejected, held: [...held] });
+      // One plan per message (10 Dec 04:03: a voice note split in two parts, and each part proposed the week).
+      const planned = handled.some((entry) => entry.kind === "thought" && entry.thought.planId !== undefined);
+      const note = planned ? [context, "A plan was already proposed for an earlier part of this message: do not call plan again; answer this part in words."].filter(Boolean).join("\n") : context;
+      return think(part, { channel, context: note, now: clock(), part: piece, logged: already, rejected, held: [...held] });
     };
     const offered = (thought: Thought) => {
       held.push(...heldBy(thought.slot));
+      // Still a second plan: it is not shown; the first one stands.
+      if (thought.planId !== undefined && handled.some((entry) => entry.kind === "thought" && entry.thought.planId !== undefined)) return { ...thought, planId: undefined, planIds: undefined };
       return thought;
     };
     try {

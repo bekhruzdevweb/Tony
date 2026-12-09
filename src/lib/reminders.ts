@@ -3,7 +3,7 @@ import { InlineKeyboard, type Bot } from "grammy";
 import { requireDb } from "./db";
 import { deleteNow, retire, sendHtml, track } from "./chat-log";
 import { b, esc, i, plain } from "./html";
-import { fileGist, mediaCaption, mediaForTask, mediaListForTask, sendMedia, sendTaskExample, sendTogether } from "./media";
+import { mediaCaption, mediaForTask, mediaListForTask, sendMedia, sendTaskExample, sendTogether } from "./media";
 import { habitFor, isHabit, streakLine } from "./habits";
 import { logMessage } from "./messages";
 import { sayAloud } from "./speech";
@@ -245,24 +245,31 @@ export async function runTick(
       // Documents stay behind: a plan he gave Tony to read is not sent back with every reminder (24 Nov:
       // "no need to send me the PDF file", on the daily stretching). Photos and videos he works from still come.
       for (const reminder of together) filesOf.set(reminder.task!.id, (await mediaListForTask(reminder.task!.id).catch(() => [])).filter((item) => item.kind !== "document"));
-      const lines = together.map((reminder, index) => {
-        const held = notesBlock(reminder.task!.notes, 500);
-        const files = filesOf.get(reminder.task!.id) ?? [];
-        const kept = files.length ? `\n📎 ${esc(files.slice(0, 3).map(fileGist).join(" · "))}${files.length > 3 ? ` +${files.length - 3}` : ""} (below)` : "";
-        return `${index + 1}. ${b(formatTime(new Date(reminder.task!.due_at ?? reminder.fire_at)))} ${b(reminder.task!.title)}${kept}${held ? `\n${held}` : ""}`;
+      // One line per task and two buttons each (10 Dec: "Sir, 2 reminders together" with quoted notes and a
+      // grid of ✓ 1 / ⏰ 15m 1 / 📅 1 read as messy). The title opens its link, if it has one; "Later" opens
+      // that task's choices in place (fu:menu). Notes stay with the task, not in the reminder.
+      const times = new Set(together.map((reminder) => formatTime(new Date(reminder.task!.due_at ?? reminder.fire_at))));
+      const lines = together.map((reminder) => {
+        const task = reminder.task!;
+        const link = openButton(task.notes);
+        const name = link ? `<a href="${esc(link.url)}">${esc(task.title)}</a>` : esc(task.title);
+        const files = (filesOf.get(task.id) ?? []).length ? " 📎" : "";
+        return `• ${times.size > 1 ? `${formatTime(new Date(task.due_at ?? reminder.fire_at))} · ` : ""}${name}${files}`;
       });
       const keyboard = new InlineKeyboard();
       together.forEach((reminder, index) => {
         if (index > 0) keyboard.row();
-        keyboard.text(`✓ ${index + 1}`, `fu:done:${reminder.task!.id}`).text(`⏰ 15m ${index + 1}`, `fu:snooze:${reminder.task!.id}`).text(`📅 ${index + 1}`, `fu:tom:${reminder.task!.id}`);
+        const title = reminder.task!.title;
+        keyboard.text(`✓ ${title.length > 26 ? `${title.slice(0, 25).trimEnd()}…` : title}`, `fu:done:${reminder.task!.id}`).text("Later", `fu:menu:${reminder.task!.id}`);
       });
-      const text = `Sir, ${together.length} reminders together:\n${lines.join("\n")}`;
+      const text = `🔔 ${b(times.size === 1 ? `${[...times][0]} · ${together.length} tasks` : `${together.length} tasks`)}\n${lines.join("\n")}`;
       const messageId = await sendHtml(bot, chatId, text, { keyboard }).catch(() => undefined);
       if (messageId !== undefined) {
         for (const reminder of together) {
           await db.from("reminders").update({ state: "sent", sent_at: new Date().toISOString(), telegram_message_id: messageId, claimed_at: null }).eq("id", reminder.id).eq("state", "scheduled");
-          await track(messageId, "reminder", { taskId: reminder.task!.id });
         }
+        // One record for the message with all its tasks: it leaves the chat once every one of them is settled.
+        await track(messageId, "reminder", { taskIds: together.map((reminder) => reminder.task!.id) });
         await logMessage("tony", plain(text));
         result.sent++;
         const ids = new Set(together.map((reminder) => reminder.id));

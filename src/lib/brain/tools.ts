@@ -25,6 +25,7 @@ import { startDate } from "../smart-inbox-rules";
 import { addWeekGoal, removeWeekGoal, setWeekGoalDone } from "../week-goals";
 import { addCycleGoal, removeCycleGoal, setCycleGoalDone, startCycle } from "../cycle";
 import { weekNamed } from "../week-rules";
+import { endWeekTalk, REPLAN_RULES, startReplanTalk } from "../week-review";
 import { clearBig3, setBig3 } from "../big3";
 import { addSubtasks, allDone, findSubtask, progress, removeSubtask, setSubtaskDone, subtasksFor } from "../subtasks";
 import { normalTag, normalTags, prefixTag, tagsFor } from "../tags";
@@ -205,6 +206,13 @@ export const TOOLS: ToolDefinition[] = [
       id: { type: "integer" },
       reply,
     },
+    ["action"],
+  ),
+  // Rethinking the week by talking (10 Dec): the facts of the rest of the week, and Tony talks it through.
+  tool(
+    "week_talk",
+    "He wants to rethink, replan, discuss or go through the rest of his week with you (\"let's replan my week\", \"help me rethink this week\", \"plan my week with me\", \"let's go through my week\", in any words or language): start. The result holds the week's facts and how to talk: reply in a few lines and ask one question; never list the whole week or call plan. end: he says the week is sorted or moves on to something else.",
+    { action: { type: "string", enum: ["start", "end"] } },
     ["action"],
   ),
   // The 12-week year (Phase T): up to three big, measurable goals for 84 days.
@@ -1039,6 +1047,20 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       const chosen = await setBig3(id, day, now);
       if (!chosen.ok) return fail(chosen.error);
       return { ok: true, task_id: id, task: chosen.task.title, big3_on: day };
+    }
+
+    case "week_talk": {
+      if (args.action === "end") {
+        await endWeekTalk();
+        return { ok: true, ended: true };
+      }
+      const facts = await startReplanTalk(now);
+      return {
+        ok: true,
+        facts,
+        how: REPLAN_RULES,
+        note: "Reply now in at most four short lines: where the week stands in one or two lines (how much is overdue, which days are full or free), then one question: what matters most to get done this week? No list of tasks.",
+      };
     }
 
     case "week_goal": {

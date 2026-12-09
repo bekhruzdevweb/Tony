@@ -203,6 +203,27 @@ describe("Phase P: the weekly planner", () => {
     expect(await addWeekGoal({ title: "Six", week: "2026-11-23" })).toMatchObject({ ok: false });
   });
 
+  it("10 Dec 04:03 'can we replan my week, let's discuss it': a talk about the week, not a printed week plan", async () => {
+    const ielts = task({ title: "IELTS line graph study", due_at: "2026-12-08T07:00" });
+    const podcast = task({ title: "Watch: AI agents podcast", due_at: "2026-12-11T14:15" });
+    state.db.insert("tasks", { title: "Fajr", kind: "prayer", status: "todo", due_at: at("2026-12-11T06:46").toISOString() });
+    const told = await run("can we replan my week? let's discuss it", "2026-12-10T04:03", [tools(["week_talk", { action: "start" }]), says("One task is overdue and Friday has the podcast. What matters most to get done this week?")]);
+    expect(told.thought?.planId).toBeUndefined();
+    expect(state.db.rows("plans")).toHaveLength(0);
+    expect((state.db.rows("settings")[0].week_review as { mode?: string }).mode).toBe("replan");
+    // While the talk is on, Tony sees the rest of the week as it is now, and how to talk about it.
+    const { weekTalkForPrompt } = await import("../src/lib/week-review");
+    const view = (await weekTalkForPrompt(at("2026-12-10T04:10")))!;
+    expect(view).toContain("REPLAN TALK is on");
+    expect(view).toContain(`Overdue (1): #${ielts.id} IELTS line graph study (Tue 8 Dec).`);
+    expect(view).toContain(`Fri 11 Dec: 14:15 #${podcast.id} Watch: AI agents podcast.`);
+    expect(view).not.toContain("Fajr");
+    // "That's it, the week is sorted": the talk ends.
+    const { runTool } = await import("../src/lib/brain/tools");
+    await runTool("week_talk", { action: "end" }, at("2026-12-10T04:30"));
+    expect(await weekTalkForPrompt(at("2026-12-10T04:31"))).toBeUndefined();
+  });
+
   it("on a Sunday an outcome with no week named is for the week ahead", async () => {
     await run("goal: post 4 reels", "2026-11-29T19:05", [tools(["week_goal", { action: "add", title: "Post 4 reels" }]), says("Noted for next week, sir.")]);
     expect(state.db.rows("week_goals")[0].week_start).toBe("2026-11-30");
@@ -564,7 +585,8 @@ describe("e) Safety and monitoring", () => {
     vi.setSystemTime(at("2026-11-21T10:00"));
     await runTick(bot as never, 42, new Date());
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatch(/2 reminders together:\n1\. <b>10:00<\/b> <b>Call the bank<\/b>\n2\. <b>10:10<\/b> <b>Post stories<\/b>/);
+    // 10 Dec: one line per task, no quoted notes, no numbered grid of buttons.
+    expect(sent[0]).toBe("🔔 <b>2 tasks</b>\n• 10:00 · Call the bank\n• 10:10 · Post stories");
   });
   it("22 Nov 13:00: two reminders together still bring what is kept with each (the stories format: its photo and video)", async () => {
     const stories = task({ title: "Post stories in this format", due_at: "2026-11-22T13:00" });
@@ -578,7 +600,10 @@ describe("e) Safety and monitoring", () => {
     vi.setSystemTime(at("2026-11-22T13:00"));
     await runTick({ api } as never, 42, new Date());
     expect(calls.map(([name]) => name)).toEqual(["sendMessage", "sendMediaGroup"]);
-    expect(String(calls[0][1][1])).toContain("2 reminders together");
+    expect(String(calls[0][1][1])).toBe("🔔 <b>13:00 · 2 tasks</b>\n• Post stories in this format 📎\n• Plan new chatbot agent features");
+    // Two buttons a task: ✓ (its name) and Later.
+    const rows = (calls[0][1][2] as { reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] } }).reply_markup.inline_keyboard;
+    expect(rows.map((row) => row.map((button) => button.text))).toEqual([["✓ Post stories in this form…", "Later"], ["✓ Plan new chatbot agent fe…", "Later"]]);
     const album = calls[1][1][1] as { type: string; media: string; caption?: string }[];
     expect(album.map((item) => item.media)).toEqual(["SHOT", "VID"]);
     expect(album[0].caption).toBe("<b>Post stories in this format</b>\nthis is how i should be uploading stories daily");
@@ -591,7 +616,7 @@ describe("e) Safety and monitoring", () => {
     const bot = { api: new Proxy({}, { get: (_target, name) => async (_chat: number, text?: unknown) => (String(name).startsWith("send") && sent.push(String(text)), { message_id: 970 + sent.length }) }) };
     vi.setSystemTime(at("2026-11-23T09:00"));
     await runTick(bot as never, 42, new Date());
-    expect(sent[0]).toBe("Sir, a reminder: <b>IELTS: Writing Task 2 (learn) + Speaking Part 3</b>.\n<blockquote expandable>Writing, 2 h: question analysis + 9.0 model\nW1 23–29 Nov: Opinion (Journal T2 p13–17)</blockquote>");
+    expect(sent[0]).toBe("🔔 <b>IELTS: Writing Task 2 (learn) + Speaking Part 3</b> · 09:00\n<blockquote expandable>Writing, 2 h: question analysis + 9.0 model\nW1 23–29 Nov: Opinion (Journal T2 p13–17)</blockquote>");
   });
   it("one task with two reminders written at once (task 52, 17:45): it goes out once, the copy is cancelled", async () => {
     const workout = task({ title: "Add my workout days to Tony", due_at: "2026-11-22T17:45" });
@@ -784,7 +809,7 @@ describe("Phase N: calm reminders", () => {
     expect(sent()).toHaveLength(1);
     await tickAt("2026-11-25T15:00", calls);
     expect(sent()).toHaveLength(2);
-    expect(String(sent()[1].args[1])).toContain("still waiting");
+    expect(String(sent()[1].args[1])).toContain("still open since 14:00");
     // The first reminder leaves the chat: one message for the task.
     expect(calls.filter((entry) => entry.name === "deleteMessage").map((entry) => entry.args[1])).toContain(701);
     for (const later of ["2026-11-25T15:15", "2026-11-25T16:00", "2026-11-25T17:00", "2026-11-25T18:15"]) await tickAt(later, calls);
@@ -1127,7 +1152,7 @@ describe("Phase H: habits, tags and the Plan board", () => {
     const { bot, sent } = recorder();
     vi.setSystemTime(at("2026-11-22T21:00"));
     await runTick(bot, 42, new Date());
-    expect(sent[0].text).toBe("Sir, a reminder: <b>Reading</b>.\n<i>🔥 3 days in a row: keep it going</i>");
+    expect(sent[0].text).toBe("🔔 <b>Reading</b> · 21:00\n<i>🔥 3 days in a row: keep it going</i>");
     vi.setSystemTime(at("2026-11-22T21:40"));
     const outcome = await runAction("done", Number(reading.id), undefined, new Date());
     expect(outcome.text).toBe("✓ Done, sir. 🔥 4 days in a row, your best yet. <b>Reading</b> comes round again <b>tomorrow 21:00</b>.");
@@ -1248,7 +1273,7 @@ describe("16:05 'why still on chat': what has had its time leaves the chat", () 
     const { bot, sent } = recorder();
     vi.setSystemTime(at("2026-11-22T14:45"));
     await runTick(bot, 42, new Date());
-    expect(sent[0].text).toBe("Sir, a reminder: <b>Update fitness app</b>.\n<i>All 3 parts are done, sir: tap Done to tick it off.</i>");
+    expect(sent[0].text).toBe("🔔 <b>Update fitness app</b> · 14:45\n<i>All 3 parts are done, sir: tap Done to tick it off.</i>");
   });
 
   it("13:00 the example album sent with 'Post stories in this format' goes with the task when it is moved", async () => {
@@ -1378,7 +1403,7 @@ describe("22 Nov evening: an early reminder says it is early, 'all' means all, b
     state.db.rows("settings")[0].last_tick_at = at("2026-11-22T15:59").toISOString();
     vi.setSystemTime(at("2026-11-22T16:00"));
     await runTick(bot, 42, new Date());
-    expect(sent[1].text).toBe("Sir, a reminder: <b>Call barber</b>.");
+    expect(sent[1].text).toBe("🔔 <b>Call barber</b> · 16:00");
     expect(deleted).toEqual([sent[0].id]);
   });
 
@@ -1565,7 +1590,9 @@ describe("Phase J: no time for small things, urgent is chased, today is today", 
     const room = task({ title: "Clean my room", due_at: "2026-11-23T20:00", anytime: true });
     const { dueReminder } = await import("../src/lib/reminder-messages");
     const message = dueReminder(room as never);
-    expect(message.text).toBe("Sir, still on today's list: <b>Clean my room</b>.");
+    expect(message.text).toBe("📋 <b>Clean my room</b> · still on today's list");
+    // Two buttons (10 Dec): Done, and Later, which opens 15 min / 1 hour / Tomorrow in place.
+    expect(message.keyboard.inline_keyboard.flat().map((button) => button.text)).toEqual(["✓ Done", "Later"]);
   });
 
   it("04:34 'Remind me brush my teeth today': Tony asks, and [No time] puts it on today with no time (04:58: 'he still needs to ask')", async () => {

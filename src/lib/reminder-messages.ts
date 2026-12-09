@@ -24,10 +24,22 @@ export function parseAction(payload: string): { action: Action; taskId: number; 
 
 export const doneKeyboard = (taskId: number) => new InlineKeyboard().text("Done", data("done", taskId));
 
-export const rescheduleKeyboard = (taskId: number) =>
-  new InlineKeyboard().text("In 1 hour", data("snooze", taskId, 60)).text("Tomorrow", data("tomorrow", taskId));
+/**
+ * What "Later" opens, in the same message: a little later, tomorrow, or (for a task that comes round) skip
+ * today's. A one-off task has no "Skip": skipping would close it for good.
+ */
+export const rescheduleKeyboard = (task: Pick<Task, "id" | "repeat_rule">) => {
+  const keyboard = new InlineKeyboard().text("15 min", data("snooze", task.id, 15)).text("1 hour", data("snooze", task.id, 60)).row().text("Tomorrow", data("tomorrow", task.id));
+  return task.repeat_rule ? keyboard.text("Skip today", data("skip", task.id)) : keyboard;
+};
 
-/** A plain, one-time reminder at the due time. Texts here are Telegram HTML. */
+/**
+ * Every reminder has two buttons (10 Dec: "Done, Snooze 15 min, Reschedule … it's looking a bit messy, maybe just
+ * two buttons, like done and schedule or skip"): the thing to do, and "Later", which opens the choices in place.
+ */
+const twoButtons = (task: Pick<Task, "id" | "persistent">) =>
+  new InlineKeyboard().text(task.persistent ? "▶️ Start now" : "✓ Done", data(task.persistent ? "start" : "done", task.id)).text("Later", data("resched", task.id));
+
 /**
  * What a task holds, for its reminder: its notes without links (the link is a button) and without the
  * copy of his message kept "so nothing is lost", folded away under the reminder. "What am I doing
@@ -43,33 +55,26 @@ export function notesBlock(notes: string | null | undefined, limit = 900): strin
   return expandable(esc(text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text));
 }
 
+/** "13:15", the task's own time, for the reminder's line; nothing for a task with no time. */
+const timeOf = (task: Task) => (task.due_at && !task.anytime ? formatTime(new Date(task.due_at)) : undefined);
+
+/** A plain, one-time reminder at the due time: one line and two buttons. Texts here are Telegram HTML. */
 export function dueReminder(task: Task): { text: string; keyboard: InlineKeyboard } {
   // An anytime task (Phase J): the one quiet check of its day, with no time named.
-  if (task.anytime) {
-    return {
-      text: `Sir, still on today's list: ${b(task.title)}.`,
-      keyboard: new InlineKeyboard().text("Done", data("done", task.id)).text("Tomorrow", data("tomorrow", task.id)).text("Skip", data("skip", task.id)),
-    };
-  }
-  return {
-    text: `Sir, a reminder: ${b(task.title)}.`,
-    keyboard: new InlineKeyboard()
-      .text("Done", data("done", task.id))
-      .text("Snooze 15 min", data("snooze", task.id, 15))
-      .text("Reschedule", data("resched", task.id)),
-  };
+  if (task.anytime) return { text: `📋 ${b(task.title)} · still on today's list`, keyboard: twoButtons(task) };
+  const at = timeOf(task);
+  return { text: `🔔 ${b(task.title)}${at ? ` · ${at}` : ""}`, keyboard: twoButtons(task) };
 }
 
 /**
  * A calm reminder (Phase N, 25 Nov): the reminder at the task's time, then one repeat an hour later with the
- * same buttons in the same places. A task he marked to be chased keeps its "Starting now" buttons.
+ * same two buttons in the same places (the repeat replaces the first, so one message per task).
  */
 export function calmReminder(task: Task, attempt: number): { text: string; keyboard: InlineKeyboard } {
-  const keyboard = task.persistent
-    ? new InlineKeyboard().text("Starting now", data("start", task.id)).text("15 min", data("snooze", task.id, 15)).text("Skip today", data("skip", task.id))
-    : dueReminder(task).keyboard;
-  if (attempt > 0) return { text: `Sir, ${b(task.title)} is still waiting.`, keyboard };
-  return { text: task.persistent ? `🔔 Sir, it's time: ${b(task.title)}.` : dueReminder(task).text, keyboard };
+  const keyboard = twoButtons(task);
+  const at = timeOf(task);
+  if (attempt > 0) return { text: `⏳ ${b(task.title)} · still open${at ? ` since ${at}` : ""}`, keyboard };
+  return { text: dueReminder(task).text, keyboard };
 }
 
 /**
@@ -84,7 +89,7 @@ export function headsUpReminder(task: Task, firedAt: Date, now = firedAt): { tex
   const when = localDate(due) === localDate(now) ? `at ${b(formatTime(due))}` : `${esc(formatDue(due, now).replace(/ \d{2}:\d{2}$/, ""))} at ${b(formatTime(due))}`;
   return {
     text: `Sir, a heads-up: ${b(task.title)} is ${when}${ahead ? `, ${ahead}` : ""}.`,
-    keyboard: new InlineKeyboard().text("Done", data("done", task.id)).text("Reschedule", data("resched", task.id)),
+    keyboard: new InlineKeyboard().text("✓ Done", data("done", task.id)).text("Later", data("resched", task.id)),
   };
 }
 
