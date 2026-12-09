@@ -116,13 +116,24 @@ export const env = {
   get elevenLabsBaseUrl() {
     return (read("ELEVENLABS_BASE_URL") ?? "https://api.elevenlabs.io").replace(/\/+$/, "");
   },
-  /** The fallback voice: Orpheus on Groq. "none" switches it off. */
+  /**
+   * Tony's voice: a speech model behind an OpenAI-style /audio/speech. By default the same provider and key as
+   * speech-to-text (OpenRouter since 7 Dec; Orpheus on Groq before, and Orpheus is not on OpenRouter, so the
+   * voice broke when the key moved: "Model canopylabs/orpheus-v1-english does not exist", 10 Dec).
+   */
+  get ttsBaseUrl() {
+    return (read("TTS_BASE_URL") ?? this.sttBaseUrl).replace(/\/+$/, "");
+  },
+  get ttsApiKey() {
+    return read("TTS_API_KEY") ?? this.sttApiKey;
+  },
+  /** "none" switches the voice off. */
   get ttsModel() {
-    const value = read("TTS_MODEL") ?? "canopylabs/orpheus-v1-english";
+    const value = read("TTS_MODEL") ?? (/openrouter\.ai/.test(this.ttsBaseUrl) ? "google/gemini-3.8-flash-lite-tts" : "canopylabs/orpheus-v1-english");
     return value.toLowerCase() === "none" ? undefined : value;
   },
   get ttsVoice() {
-    return read("TTS_VOICE") ?? "daniel";
+    return read("TTS_VOICE") ?? (/orpheus/i.test(this.ttsModel ?? "") ? "daniel" : "Charon");
   },
   /** Aladhan, for prayer times (overridable for tests). */
   get prayerApiBase() {

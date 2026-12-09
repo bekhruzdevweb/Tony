@@ -154,7 +154,11 @@ export async function boardView(day: Date): Promise<Board> {
   ];
   // The one morning message (8 Dec): the same pinned list carries the day's header (the 12 weeks, the main priority)
   // and footer (clashes, the coach's line, the inbox), all worked out afresh, so a refresh never loses them.
-  const morning = minuteOfDay(new Date()) < 12 * 60;
+  // "Good morning" from his morning brief's time until noon: the list moves to the new day at midnight (10 Dec), and
+  // must not greet him at half past midnight.
+  const briefAt = /^(\d{1,2}):(\d{2})/.exec(String(settings.brief_morning ?? ""));
+  const minuteNow = minuteOfDay(new Date());
+  const morning = minuteNow >= (briefAt ? Number(briefAt[1]) * 60 + Number(briefAt[2]) : 8 * 60) && minuteNow < 12 * 60;
   const [goalRows, cycleLine, coach, inboxCount] = await Promise.all([
     db.from("memory").select("id, fact, layer, goal, mentions, confirmed_at, created_at").eq("goal", true).then((result) => (result.data ?? []) as Parameters<typeof currentGoals>[0], () => [] as Parameters<typeof currentGoals>[0]),
     cycleMorningLine(day).catch(() => undefined),
@@ -171,8 +175,12 @@ export async function boardView(day: Date): Promise<Board> {
 
   // The first line is what the pinned banner shows, so it is the short one.
   // The pinned banner is a separate one-line message (see postBoard), so the board leads with the date.
-  const status = `Today · ${done.length}/${total} done`;
-  const html = [`<b>📋 ${esc(shortDay(day))}</b>`, i(`${done.length}/${total} done`), ...(morning || focusText || headerLines.length ? ["", [morning ? "Good morning, sir." : undefined, focusText ? `🎯 Focus: ${focusText}` : undefined, ...headerLines].filter(Boolean).map((line) => esc(line!)).join("\n")] : []), "", total === 0 ? "Nothing is due today, sir." : lines.join("\n"), ...(footerLines.length ? ["", footerLines.map(esc).join("\n")] : [])].join("\n");
+  // The day's own count, and what is overdue apart (10 Dec: "Today · 0/17 done" counted 17 overdue tasks as today's,
+  // so every day began looking lost).
+  const dayTotal = timed.length + done.length;
+  const counted = `${done.length}/${dayTotal} done${carried.length ? ` · ${carried.length} overdue` : ""}`;
+  const status = `Today · ${counted}`;
+  const html = [`<b>📋 ${esc(shortDay(day))}</b>`, i(counted), ...(morning || focusText || headerLines.length ? ["", [morning ? "Good morning, sir." : undefined, focusText ? `🎯 Focus: ${focusText}` : undefined, ...headerLines].filter(Boolean).map((line) => esc(line!)).join("\n")] : []), "", total === 0 ? "Nothing is due today, sir." : lines.join("\n"), ...(footerLines.length ? ["", footerLines.map(esc).join("\n")] : [])].join("\n");
 
   // One full-width button per open task, in the same order as the list; its open parts follow it, indented.
   const keyboard = new InlineKeyboard();
@@ -253,7 +261,7 @@ export async function boardView(day: Date): Promise<Board> {
   const rich: RichMessage = {
     blocks: [
       { type: "heading", size: 2, text: `📋 ${shortDay(day)}` },
-      { type: "paragraph", text: [bar(done.length, total), "  ", { type: "italic", text: `${done.length}/${total} done` }] as RichText },
+      { type: "paragraph", text: [bar(done.length, dayTotal), "  ", { type: "italic", text: counted }] as RichText },
       ...(morning ? [{ type: "paragraph", text: "Good morning, sir." } as RichBlock] : []),
       ...(focusText ? [{ type: "paragraph", text: ["🎯 ", { type: "bold", text: "Focus" }, `: ${focusText}`] as RichText } as RichBlock] : []),
       ...(headerLines.length ? [{ type: "paragraph", text: headerLines.join("\n") } as RichBlock] : []),
@@ -279,8 +287,12 @@ export async function refreshBoard(bot: Bot, chatId: number): Promise<void> {
   try {
     const settings = await getSettings();
     if (!settings.today_message_id || !settings.today_message_day) return;
-    // The board keeps showing the day it was made for until the next one replaces it.
-    const day = parseLocalDateTime(`${String(settings.today_message_day).slice(0, 10)}T12:00`);
+    // After midnight the list moves to the new day in place, quietly (10 Dec 04:00: the pinned bar still read
+    // Wednesday's "Today · 0/17 done"); the morning brief later posts a fresh one with the greeting.
+    const shown = String(settings.today_message_day).slice(0, 10);
+    const today = localDate(new Date());
+    const rolled = shown < today;
+    const day = parseLocalDateTime(`${rolled ? today : shown}T12:00`);
     if (!day) return;
     const board = await boardView(day);
     // No one-line banner yet (a board from before banners, or one that failed to send):
@@ -322,7 +334,7 @@ export async function refreshBoard(bot: Bot, chatId: number): Promise<void> {
         if (!unchanged(error)) console.error("Could not update the pinned banner:", error);
       });
     }
-    await updateSettings({ today_message_hash: hash });
+    await updateSettings({ today_message_hash: hash, ...(rolled ? { today_message_day: today } : {}) });
   } catch (error) {
     console.error("Could not refresh the Today message:", error);
   }

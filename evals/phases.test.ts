@@ -759,6 +759,27 @@ describe("Layered memory: this week, this month, always", () => {
     expect(morning[0]).toContain("td:all");
     expect(sent.join("\n")).not.toContain("Still open");
   });
+  it("10 Dec: after midnight the pinned list moves to the new day in place, the day's own count apart from the overdue", async () => {
+    task({ title: "Call the bank", due_at: "2026-11-21T10:00" });
+    task({ title: "Post stories", due_at: "2026-11-22T12:00" });
+    Object.assign(state.db.rows("settings")[0], { today_message_id: 801, today_status_id: 800, today_message_day: "2026-11-21", today_message_hash: "rich:old", brief_morning: "08:00" });
+    const calls: { name: string; args: unknown[] }[] = [];
+    const api = new Proxy({}, { get: (_target, name) => async (...args: unknown[]) => (calls.push({ name: String(name), args }), true) });
+    vi.setSystemTime(at("2026-11-22T00:30"));
+    const { refreshBoard } = await import("../src/lib/today-board");
+    await refreshBoard({ api } as never, 42);
+    // Edited in place, nothing new in the chat at half past midnight.
+    expect(calls.filter((call) => call.name.startsWith("send"))).toHaveLength(0);
+    const edits = calls.filter((call) => call.name === "editMessageText");
+    expect(edits.map((call) => call.args[1])).toEqual([801, 800]);
+    // 10 Dec: "Today · 0/17 done" counted the overdue as the day's own.
+    expect(edits[1].args[2]).toBe("Today · 0/1 done · 1 overdue");
+    const board = JSON.stringify(edits[0].args[2]);
+    expect(board).toContain("22 Nov");
+    expect(board).toContain("Call the bank");
+    expect(board).not.toContain("Good morning");
+    expect(state.db.rows("settings")[0].today_message_day).toBe("2026-11-22");
+  });
   it("10 Dec: the new morning takes yesterday's unanswered reminders and questions with it; today's stay", async () => {
     vi.setSystemTime(at("2026-11-22T08:00"));
     task({ title: "Call the bank", due_at: "2026-11-21T13:00" });

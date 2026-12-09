@@ -10,8 +10,8 @@ import { localDate, minuteOfDay, TIMEZONE } from "./time";
  * Tony's speaking voice. He speaks on two occasions only: in answer to a
  * voice note, and for the morning brief.
  *
- * ElevenLabs is the voice. If it fails for any reason (an outage, a
- * rejected key, credits run out), Orpheus on Groq speaks instead.
+ * The voice is a speech model on OpenRouter (Gemini TTS; env.ttsModel), or ElevenLabs when it is switched on,
+ * with the speech model as its stand-in if it fails. Orpheus on Groq is still understood (TTS_MODEL).
  *
  * Orpheus takes a vocal direction as a bracketed word at the start of the
  * text, such as [cheerful]. Directions are added here, to what is sent to
@@ -158,13 +158,46 @@ export function speechChunks(text: string, direction?: string): string[] {
   return chunks.map((chunk) => `${prefix}${chunk}`);
 }
 
+/** How Tony sounds, for a speech model that takes instructions (Gemini, OpenAI): his manner, then the moment's. */
+export function deliveryFor(direction?: string): string {
+  const mood =
+    direction === "calm" ? " It is late: speak softly and calmly." : direction === "cheerful" ? " Sound warm and cheerful." : direction === "firmly" ? " Speak firmly, but kindly." : "";
+  return `You are Tony, a personal assistant. Speak like a calm, warm, polite British butler: clear, natural pace, never rushed.${mood}`;
+}
+
+/**
+ * A speech model behind OpenRouter's /audio/speech (10 Dec: Orpheus is not there): the whole text in one request,
+ * raw 16-bit mono PCM back (24 kHz unless the answer says otherwise), encoded here as OGG/Opus.
+ */
+async function speechModel(text: string, direction?: string): Promise<Uint8Array> {
+  const response = await fetch(`${env.ttsBaseUrl}/audio/speech`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.ttsApiKey}` },
+    body: JSON.stringify({ model: env.ttsModel, voice: env.ttsVoice, input: speakable(text), response_format: "pcm", instructions: deliveryFor(direction) }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) {
+    throw new Error(`Speech model ${env.ttsModel} answered ${response.status}: ${(await response.text().catch(() => "")).slice(0, 200)}`);
+  }
+  return pcmAnswerToOgg(new Uint8Array(await response.arrayBuffer()), response.headers.get("content-type"));
+}
+
+/** Raw PCM (or a WAV, if a provider wraps it) from a speech model, as a Telegram voice note. */
+export function pcmAnswerToOgg(raw: Uint8Array, contentType: string | null): Uint8Array {
+  if (raw.length >= 12 && String.fromCharCode(...raw.subarray(0, 4)) === "RIFF") return pcmToOggOpus(readWav(raw));
+  const rate = Number(/rate=(\d+)/i.exec(contentType ?? "")?.[1]) || 24_000;
+  const samples = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + (raw.byteLength & ~1)));
+  if (samples.length === 0) throw new Error("the speech model sent no audio");
+  return pcmToOggOpus({ samples, sampleRate: rate, channels: 1 });
+}
+
 /** Orpheus on Groq: WAV in pieces, joined and encoded here. */
 async function orpheus(text: string, direction?: string): Promise<Uint8Array> {
   const clips = [];
   for (const input of speechChunks(text, direction)) {
-    const response = await fetch(`${env.sttBaseUrl}/audio/speech`, {
+    const response = await fetch(`${env.ttsBaseUrl}/audio/speech`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.sttApiKey}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.ttsApiKey}` },
       body: JSON.stringify({ model: env.ttsModel, voice: env.ttsVoice, input, response_format: "wav" }),
       signal: AbortSignal.timeout(15_000),
     });
@@ -275,7 +308,7 @@ async function elevenLabs(text: string): Promise<Uint8Array> {
 
 /** Whether Tony has a voice at all. */
 export function canSpeak(): boolean {
-  return Boolean((env.elevenLabsApiKey && env.elevenLabsVoiceId) || (env.ttsModel && env.sttApiKey));
+  return Boolean((env.elevenLabsApiKey && env.elevenLabsVoiceId) || (env.ttsModel && env.ttsApiKey));
 }
 
 /**
@@ -314,12 +347,13 @@ export async function sayAloud(
       try {
         voice = await elevenLabs(words);
       } catch (error) {
-        console.error(`ElevenLabs failed${env.ttsModel && env.sttApiKey ? ", using Orpheus" : ""}:`, error instanceof Error ? error.message : error);
+        console.error(`ElevenLabs failed${env.ttsModel && env.ttsApiKey ? `, using ${env.ttsModel}` : ""}:`, error instanceof Error ? error.message : error);
       }
     }
     if (!voice) {
-      if (!env.ttsModel || !env.sttApiKey) return undefined;
-      voice = await orpheus(words, vocalDirection(occasion, options.now));
+      if (!env.ttsModel || !env.ttsApiKey) return undefined;
+      const direction = vocalDirection(occasion, options.now);
+      voice = /orpheus/i.test(env.ttsModel) ? await orpheus(words, direction) : await speechModel(words, direction);
     }
     const sent = await bot.api.sendVoice(chatId, new InputFile(voice, "tony.ogg"), {
       disable_notification: options.silent,
