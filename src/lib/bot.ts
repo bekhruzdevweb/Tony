@@ -1137,15 +1137,14 @@ export function getBot(): Bot | undefined {
         return;
       }
       if (action === "other") {
-        const group = flow.groups?.[flow.group ?? 0];
+        const id = Number(rest[0]);
+        const { data: named } = await requireDb().from("tasks").select("title").eq("id", id).maybeSingle();
         await ctx.answerCallbackQuery({ text: "Say the day and time, sir." }).catch(() => undefined);
-        await updateSettings({ pending_note: `In the week planning he wants another time for "${group?.name ?? "this group"}": his next message is the day and time. Call week_plan place with at, and say at most one short line.`, pending_note_at: new Date().toISOString() });
+        await updateSettings({ pending_note: `In the week planning he wants another time for "${(named as { title?: string } | null)?.title ?? "this task"}" (#${id}): his next message is the day and time. Call week_plan place with task ${id} and at, and say at most one short line.`, pending_note_at: new Date().toISOString() });
         return;
       }
-      // Grouping last week's tasks asks the model, so the spinner stops first.
-      if (action === "next" && flow.stage === "priorities") await ctx.answerCallbackQuery({ text: "Looking at last week…" }).catch(() => undefined);
       const result = await flowAction(action, rest.join(":") || undefined);
-      if (!(action === "next" && flow.stage === "priorities")) await ctx.answerCallbackQuery(result.toast ? { text: result.toast.slice(0, 190) } : undefined).catch(() => undefined);
+      await ctx.answerCallbackQuery(result.toast ? { text: result.toast.slice(0, 190) } : undefined).catch(() => undefined);
       await logEvent("week_plan", { action, arg: rest.join(":") || null, stage: result.flow?.stage ?? null });
       if (chatId !== undefined) await drawFlowCard(chatId, undefined, tapped?.message_id);
       return;
@@ -1616,19 +1615,16 @@ export function getBot(): Bot | undefined {
     const words = (say ?? "").split("\n").filter((line) => line.trim() && !/Outcome added/i.test(line)).join(" ").replace(/\*\*/g, "").trim();
     const view = await flowView(flow, new Date(), words || undefined);
     const keyboard = view.rows.length ? keyboardOf(view.rows) : undefined;
-    const shown = boldTimes(view.markdown);
-    const ticks = hasTaskList(shown) ? withTicks(shown, await openTaskTitles()) : undefined;
-    const markdown = ticks?.markdown ?? shown;
-    const fallback = ticks?.ticked.length ? withoutTicks(markdown) : undefined;
+    // The list's taps ("When?", "Change") are in its own lines: no "✓ Done" is added beside them.
+    const markdown = boldTimes(view.markdown);
     let id = existing;
-    const redrawn = existing !== undefined && !(await buriedUnder(existing)) && (await editMarkdown(bot, chatId, existing, markdown, { keyboard, fallback }));
+    const redrawn = existing !== undefined && !(await buriedUnder(existing)) && (await editMarkdown(bot, chatId, existing, markdown, { keyboard }));
     if (!redrawn) {
-      id = await sendMarkdown(bot, chatId, markdown, { keyboard, ...(fallback !== undefined ? { fallback } : {}) });
+      id = await sendMarkdown(bot, chatId, markdown, { keyboard });
       // Kept on record as a plan: the next morning's list takes a card left behind with it.
       await track(id, "plan");
       if (existing !== undefined) await deleteNow(bot, chatId, existing);
     }
-    if (ticks?.ticked.length) await logEvent("list_reply", { message_id: id, markdown });
     if (flow.stage === "done") await endWeekTalk();
     else {
       const latest = await loadFlow();
@@ -1636,12 +1632,13 @@ export function getBot(): Bot | undefined {
     }
   };
 
-  /** Planning the week from a button or /week: a new card at step 1; an earlier card goes. */
+  /** Planning the week from a button or /week: the card where the planning is, or a new one at step 1; an earlier card goes. */
   const openPlanning = async (chatId: number) => {
-    const earlier = (await loadFlow().catch(() => undefined))?.card;
-    await startFlow(new Date());
+    const open = await loadFlow().catch(() => undefined);
+    // A planning still going on (the card cleared away, or scrolled up) comes back where it was; else a new one.
+    if (!open || open.stage === "done") await startFlow(new Date());
     await drawFlowCard(chatId);
-    if (earlier) await deleteNow(bot, chatId, earlier);
+    if (open?.card) await deleteNow(bot, chatId, open.card);
   };
 
   /** Shows what the brain did for one request: the reply, its buttons, a plan or a question. */

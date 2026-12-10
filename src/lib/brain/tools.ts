@@ -211,14 +211,18 @@ export const TOOLS: ToolDefinition[] = [
   // Planning the week together (10 Dec): a card that leads step by step; his words can move it too.
   tool(
     "week_talk",
-    "He wants to plan, replan, rethink or go through his week with you (\"let's replan my week\", \"plan my week with me\", \"help me organize this week\", in any words or language): start. Tony shows the planning card (priorities, then last week's unfinished by theme, then each theme as one session, then the week as set). end: he stops planning.",
+    "He wants to plan, replan, rethink or go through his week with you (\"let's replan my week\", \"plan my week with me\", \"help me organize this week\", in any words or language): start. Tony shows the planning card (his priorities, then last week's unfinished as one list he gives a time to each of, then the week as set). end: he stops planning.",
     { action: { type: "string", enum: ["start", "end"] } },
     ["action"],
   ),
   tool(
     "week_plan",
-    "While the week planning card is open and he answers in words instead of tapping: next (done with this step: from priorities to what's left, or on to the next group), place (the current group's session at the time he says, at YYYY-MM-DDTHH:MM), skip (leave the current group unplanned), someday (park the current group on the Free Time list), routines (move missed routines to their next time), end (stop). A priority he names: week_goal add.",
-    { action: { type: "string", enum: ["next", "place", "skip", "someday", "routines", "end"] }, at: { type: "string", description: "place: YYYY-MM-DDTHH:MM" } },
+    "While the week planning card is open and he answers in words instead of tapping: next (done with his priorities: on to the list), place (a task of the list at the time he says: task and at), someday (park a task on the Free Time list), skip (leave a task unplanned this week), keep (keep both after the card pointed out a clash), routines (move missed routines to their next time), end (done planning). Several tasks in one message: one call each. A priority he names: week_goal add.",
+    {
+      action: { type: "string", enum: ["next", "place", "someday", "skip", "keep", "routines", "end"] },
+      task: { type: "integer", description: "place, someday, skip: the number after # in the planning list" },
+      at: { type: "string", description: "place: YYYY-MM-DDTHH:MM" },
+    },
     ["action"],
   ),
   // The 12-week year (Phase T): up to three big, measurable goals for 84 days.
@@ -1067,11 +1071,17 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
 
     case "week_plan": {
       const action = String(args.action ?? "");
-      if (!["next", "place", "skip", "someday", "routines", "end"].includes(action)) return fail("action must be next, place, skip, someday, routines or end");
+      if (!["next", "place", "someday", "skip", "keep", "routines", "end"].includes(action)) return fail("action must be next, place, someday, skip, keep, routines or end");
+      const task = Number(args.task);
+      const forTask = ["place", "someday", "skip"].includes(action);
+      if (forTask && !Number.isInteger(task)) return fail(`${action} needs task: the number after # in the planning list`);
       if (action === "place" && !(typeof args.at === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(args.at))) return fail("place needs at as YYYY-MM-DDTHH:MM");
-      const result = await flowAction(action, typeof args.at === "string" ? args.at : undefined, now);
-      if (!result.flow) return fail(result.toast || "no planning is open");
-      return { ok: true, step: result.flow.stage, done: result.toast || undefined, note: "The card is redrawn at the step shown. Say at most one short line." };
+      const result = await flowAction(action, action === "place" ? `${task}|${args.at}` : forTask ? String(task) : undefined, now);
+      if (!result.flow || result.failed) return fail(result.toast || "no planning is open");
+      // A time that clashes: the card says so and offers the next free time; Tony adds nothing about it.
+      const clash = action === "place" && result.flow.clash?.id === task ? result.flow.clash : undefined;
+      if (clash) return { ok: true, placed: true, clash: `${clash.with} is at that time${clash.urgent ? "; both are urgent" : ""}`, note: "The card points out the clash and asks him to move one. Say nothing." };
+      return { ok: true, step: result.flow.stage, done: result.toast || undefined, note: "The card is redrawn. Say at most one short line." };
     }
 
     case "week_goal": {

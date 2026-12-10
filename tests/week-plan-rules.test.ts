@@ -2,7 +2,7 @@
  * 10 Dec, planning the week together: the pure rules behind the card.
  */
 import { describe, expect, it } from "vitest";
-import { buttonLabel, fallbackGroups, platformOf, sessionMinutes, settleGroups, suggestPriorities } from "../src/lib/week-plan-rules";
+import { buttonLabel, isUrgent, planningOrder, suggestPriorities, taskMinutes, upgradeFlow, type Flow } from "../src/lib/week-plan-rules";
 
 const task = (id: number, title: string, extra: Record<string, unknown> = {}) => ({ id, title, priority: 4, due_at: `2026-12-0${(id % 9) + 1}T10:00:00Z`, ...extra });
 
@@ -23,62 +23,45 @@ describe("the priorities Tony suggests", () => {
   });
 });
 
-describe("one at a time (10 Dec 16:29: \"too much grouping\")", () => {
-  it("knows the platform a task is for", () => {
-    expect(platformOf("Write Telegram posts like Freya's Talking")).toBe("telegram");
-    expect(platformOf("Upload reel to Instagram and 3 stories")).toBe("instagram");
-    expect(platformOf("Post a video on YouTube")).toBe("youtube");
-    expect(platformOf("Shoot this kind of b-roll")).toBeUndefined();
+describe("the list (10 Dec 17:28: \"he might be sending me a list … and ask when to plan each one\")", () => {
+  it("shows his main priority first, then by priority, then the oldest", () => {
+    const tasks = [task(1, "Shoot this kind of b-roll", { due_at: "2026-12-07T10:00:00Z" }), task(2, "Post a video on YouTube", { priority: 1 }), task(3, "IELTS line graph study", { due_at: "2026-12-05T10:00:00Z" }), task(4, "Launch the course", { main_priority: true })];
+    expect(planningOrder(tasks).map((entry) => entry.id)).toEqual([4, 2, 3, 1]);
   });
 
-  it("without the model, every task is on its own, the one that matters most first", () => {
-    const groups = fallbackGroups([task(1, "Shoot this kind of b-roll"), task(2, "Post a video on YouTube", { priority: 1 }), task(3, "IELTS line graph study")]);
-    expect(groups.map((group) => [group.name, group.ids])).toEqual([
-      ["Post a video on YouTube", [2]],
-      ["Shoot this kind of b-roll", [1]],
-      ["IELTS line graph study", [3]],
-    ]);
+  it("urgent is his main priority, or priority 1 or 2", () => {
+    expect(isUrgent({ priority: 2 })).toBe(true);
+    expect(isUrgent({ priority: 4, main_priority: true })).toBe(true);
+    expect(isUrgent({ priority: 3 })).toBe(false);
   });
 
-  it("the model's sitting is kept to the rules: platforms apart, a video to watch alone, three at most", () => {
-    // His case (the card at 16:25): Telegram posts are not part of the Instagram reel, YouTube is its own, and a
-    // task naming no platform is not guessed into one of three.
-    const tasks = [
-      task(1, "Write Telegram posts like Freya's Talking"),
-      task(2, "Shoot this kind of b-roll"),
-      task(3, "Upload reel to Instagram and 3 stories"),
-      task(4, "Post a video on YouTube"),
-      task(5, "Watch: Instagram Masterclass (Brock Johnson)"),
-    ];
-    const groups = settleGroups([{ name: "Content creation", ids: [1, 2, 3, 4, 5, 99, 1] }], tasks);
-    expect(groups.map((group) => [group.name, group.ids])).toEqual([
-      ["Write Telegram posts like Freya's Talking", [1]],
-      ["Shoot this kind of b-roll", [2]],
-      ["Upload reel to Instagram and 3 stories", [3]],
-      ["Post a video on YouTube", [4]],
-      ["Watch: Instagram Masterclass (Brock Johnson)", [5]],
-    ]);
-    // The steps of one reel stay together, with what made them one sitting.
-    const reel = settleGroups([{ name: "Instagram reel", ids: [2, 3], note: "shoot it, then post it" }], tasks.slice(1, 3));
-    expect(reel).toEqual([{ name: "Instagram reel", ids: [2, 3], minutes: expect.any(Number), note: "shoot it, then post it" }]);
-    const four = [1, 2, 3, 4].map((id) => task(id, `Film part ${id} of the grammar reel`));
-    expect(settleGroups([{ name: "Grammar reel", ids: [1, 2, 3, 4] }], four).map((group) => group.ids)).toEqual([[1, 2, 3], [4]]);
+  it("a task takes its own length, or a guess from its title, between 15 minutes and 3 hours", () => {
+    expect(taskMinutes({ title: "Buy milk", duration_minutes: 10 })).toBe(15);
+    expect(taskMinutes({ title: "Shoot b-roll", duration_minutes: 90 })).toBe(90);
+    expect(taskMinutes({ title: "Write the book", duration_minutes: 600 })).toBe(180);
   });
 
-  it("a task the model left out comes on its own at the end; a sitting of one is named by its task", () => {
-    const tasks = [task(1, "Shoot this kind of b-roll"), task(2, "Post a video on YouTube"), task(3, "IELTS line graph study")];
-    const groups = settleGroups([{ name: "Reel", ids: [1] }, { name: "", ids: [] }], tasks);
-    expect(groups.map((group) => [group.name, group.ids])).toEqual([
-      ["Shoot this kind of b-roll", [1]],
-      ["Post a video on YouTube", [2]],
-      ["IELTS line graph study", [3]],
-    ]);
-  });
-
-  it("a task takes its own length; a sitting its tasks' together, between 45 minutes and 3 hours", () => {
-    expect(sessionMinutes([{ title: "Buy milk", duration_minutes: 15 }])).toBe(15);
-    expect(sessionMinutes([{ title: "Buy milk", duration_minutes: 10 }, { title: "Buy bread", duration_minutes: 10 }])).toBe(45);
-    expect(sessionMinutes([{ title: "Shoot b-roll" }, { title: "Post a video on YouTube" }, { title: "Write a script" }])).toBe(180);
+  it("a planning begun as themes earlier that day goes on as the list, keeping what was set", () => {
+    const flow: Flow = {
+      at: "2026-12-10T11:25:00Z",
+      facts: "",
+      mode: "replan",
+      stage: "group",
+      week: "2026-12-07",
+      suggestions: [],
+      groups: [
+        { name: "Content creation", emoji: "📸", ids: [1, 2], minutes: 120 },
+        { name: "IELTS", emoji: "📚", ids: [3], minutes: 60 },
+        { name: "Watch list", emoji: "🎧", ids: [4], minutes: 45 },
+      ],
+      group: 2,
+      sessions: [{ group: 0, at: "2026-12-11T14:00:00Z" }],
+      someday: [1],
+    };
+    const upgraded = upgradeFlow(flow);
+    expect(upgraded).toMatchObject({ stage: "left", items: [1, 2, 3, 4], planned: { "1": "2026-12-11T14:00:00Z", "2": "2026-12-11T14:00:00Z" }, someday: [3], skipped: [] });
+    expect(upgraded.groups).toBeUndefined();
+    expect(upgradeFlow(upgraded)).toBe(upgraded);
   });
 
   it("a button keeps whole words", () => {

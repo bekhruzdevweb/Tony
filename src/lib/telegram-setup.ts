@@ -20,7 +20,7 @@ export const COMMANDS = [
   { command: "freetime", description: "Your 🌙 Free Time list" },
   { command: "habits", description: "Your habits this week, and your plans' progress" },
   { command: "backup", description: "Today's backup of your tasks, memory and library" },
-  { command: "clean", description: "Clear the chat (keeps the board, open reminders, the brief)" },
+  { command: "clean", description: "Clear the chat (keeps the pinned list)" },
   { command: "help", description: "What Tony can do" },
   { command: "ping", description: "Check that Tony is awake" },
 ];
