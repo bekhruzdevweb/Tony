@@ -19,7 +19,7 @@ import { planningWeek, shiftDay } from "./week-rules";
  * the week_plan tool). The pure rules are in week-plan-rules.ts; this keeps the state, reads and writes his tasks,
  * and draws the card. The bot sends or redraws it.
  */
-export type Row = { text: string; data: string }[];
+export type Row = { text: string; data: string; style?: "primary" }[];
 export type FlowView = { markdown: string; rows: Row[] };
 
 const MINUTE = 60_000;
@@ -189,43 +189,55 @@ const when = (at: Date, now: Date) => {
 };
 const hours = (minutes: number) => (minutes % 60 === 0 ? `${minutes / 60} hour${minutes === 60 ? "" : "s"}` : minutes < 60 ? `${minutes} minutes` : `${Math.floor(minutes / 60)}h ${minutes % 60}min`);
 
-/** The card for the step the planning is at, with its buttons. Tony's line, if he said one, goes under it. */
+/**
+ * The card for the step the planning is at, with its buttons.
+ *
+ * Every step has one shape (10 Dec 06:10, "they don't feel clean"): a short title saying what this step is about,
+ * one quiet line under it, then a list, then the buttons. Telegram puts no space between plain lines in a rich
+ * message, so no other line is stacked under the title: a run of plain lines (the step, the 12 weeks, the question,
+ * a sentence explaining it, the chosen ones joined by dots) read as one dense block. Items are a list, never a
+ * line joined by dots; no emoji but the group's own; Tony's line, if he said one, goes under the card as a quote.
+ */
 export async function flowView(flow: Flow, now = new Date(), say?: string): Promise<FlowView> {
-  const words = say?.trim() ? `💬 ${say.trim()}` : undefined;
-  const title = (step: number, name: string) => [`### 🗓 Plan the week · ${span(flow, now)}`, `_Step ${step} of 4 · ${name}_`];
+  const head = (title: string, caption: string) => [`#### ${title}`, `_${caption}_`];
+  const quote = say?.trim() ? ["", `> ${say.trim()}`] : [];
 
   if (flow.stage === "priorities") {
     const [chosen, cycle] = await Promise.all([goalsOf(flow.week), currentCycle(now).catch(() => undefined)]);
     const picked = (title: string) => chosen.some((goal) => goal.title.toLowerCase() === title.toLowerCase());
     const twelve = cycle && cycle.status.state === "running" ? cycle.goals.filter((goal) => !goal.done) : [];
-    const lines = [...title(1, "your priorities")];
-    if (twelve.length) lines.push(`🎯 12 weeks: ${twelve.map((goal) => `**${goal.title}**`).join(" · ")}`);
-    lines.push("", "**What's your main priority this week?**");
-    lines.push(flow.suggestions.length ? `${flow.suggestions.length === 2 ? "These two were" : "This was"} left unfinished and matter most. Tap to choose, or tell me what's on your mind.` : "Tell me what's on your mind for this week.");
-    if (chosen.length) lines.push("", `🏁 **Chosen:** ${chosen.map((goal) => goal.title).join(" · ")}`);
-    if (words) lines.push("", words);
-    const rows: Row[] = flow.suggestions.map((suggestion, index) => [{ text: `${picked(suggestion) ? "✓ " : ""}${buttonLabel(suggestion)}`, data: `wp:pick:${index}` }]);
-    rows.push([{ text: "💭 Something on my mind", data: "wp:mind" }]);
-    rows.push([{ text: "Next →", data: "wp:next" }]);
+    const lines = head("What matters most this week?", `Plan the week · 1 of 4 · ${span(flow, now)}`);
+    if (chosen.length) lines.push("", ...chosen.map((goal, index) => `${index + 1}. ${goal.title}`));
+    if (twelve.length) lines.push("", `_12-week goal: ${twelve.map((goal) => goal.title).join(", ")}_`);
+    lines.push(...quote);
+    // Last week's unfinished that matter most, one tap each to add (or to take off again).
+    const rows: Row[] = flow.suggestions.map((suggestion, index) => [{ text: `${picked(suggestion) ? "✓" : "+"} ${buttonLabel(suggestion)}`, data: `wp:pick:${index}` }]);
+    rows.push([
+      { text: "Something on my mind", data: "wp:mind" },
+      { text: "Next →", data: "wp:next", style: "primary" },
+    ]);
     return { markdown: lines.join("\n"), rows };
   }
 
   if (flow.stage === "left") {
     const groups = flow.groups ?? [];
     const count = groups.reduce((sum, group) => sum + group.ids.length, 0);
-    const lines = [...title(2, "what's left from last week"), ""];
-    if (count) {
-      lines.push(`Sir, these **${count} tasks** weren't finished. Shall we plan them together?`, "");
-      lines.push(...groups.map((group) => `- ${group.emoji} ${group.name} · **${group.ids.length}**`));
-    } else lines.push("Nothing is left over from last week, sir. 🎉");
     const routines = flow.routines ?? [];
-    if (routines.length && !flow.routinesMoved) lines.push("", `🔁 **${routines.length} routine${routines.length === 1 ? "" : "s"} missed** (they come round anyway)`);
-    if (flow.routinesMoved) lines.push("", "🔁 Routines moved to their next time.");
-    if (words) lines.push("", words);
+    const lines = head(count ? `${count} unfinished from last week` : "Nothing left from last week", "Plan the week · 2 of 4");
+    if (count) lines.push("", ...groups.map((group) => `- ${group.emoji} ${group.name} · ${group.ids.length}`));
+    const note = flow.routinesMoved
+      ? "Missed routines moved to their next time."
+      : routines.length
+        ? `${routines.length === 1 ? "1 missed routine comes" : `${routines.length} missed routines come`} round anyway.`
+        : undefined;
+    if (note) lines.push("", `_${note}_`);
+    lines.push(...quote);
     const rows: Row[] = [];
-    if (count) rows.push([{ text: "Yes, let's plan", data: "wp:plan" }]);
-    if (routines.length && !flow.routinesMoved) rows.push([{ text: "🔁 Move routines to their next time", data: "wp:routines" }]);
-    rows.push([{ text: count ? "Not now" : "Finish", data: "wp:end" }]);
+    if (count) rows.push([{ text: "Plan them together →", data: "wp:plan", style: "primary" }]);
+    const last: Row = [];
+    if (routines.length && !flow.routinesMoved) last.push({ text: "Skip missed routines", data: "wp:routines" });
+    last.push(count ? { text: "Not now", data: "wp:end" } : { text: "Finish", data: "wp:end", style: "primary" });
+    rows.push(last);
     return { markdown: lines.join("\n"), rows };
   }
 
@@ -236,52 +248,53 @@ export async function flowView(flow: Flow, now = new Date(), say?: string): Prom
     const { data } = await requireDb().from("tasks").select("id, title, status").in("id", group.ids);
     const members = ((data ?? []) as Pick<Task, "id" | "title" | "status">[]).sort((x, y) => group.ids.indexOf(x.id) - group.ids.indexOf(y.id));
     const open = members.filter((task) => OPEN_STATUSES.includes(task.status));
-    const lines = [`### ${group.emoji} ${group.name} · ${index + 1} of ${groups.length}`, "_Step 3 of 4 · planning together_", ""];
-    lines.push(...members.map((task) => (OPEN_STATUSES.includes(task.status) ? `- [ ] ${task.title}` : `- [x] ~~${task.title}~~`)));
+    const why = group.note?.trim().replace(/[.!]$/, "");
+    const lines = head(`${group.emoji} ${group.name}`, [`Group ${index + 1} of ${groups.length}`, why ? `${why.charAt(0).toLowerCase()}${why.slice(1)}` : undefined].filter(Boolean).join(" · "));
+    lines.push("", ...members.map((task) => (OPEN_STATUSES.includes(task.status) ? `- ${task.title}` : `- ~~${task.title}~~`)));
     const rows: Row[] = [];
     if (open.length === 0) {
-      lines.push("", "All done already, sir. ✓");
-      rows.push([{ text: "Next →", data: `wp:skip:${index}` }]);
+      lines.push("", "All done already ✓");
+      rows.push([{ text: "Next →", data: `wp:skip:${index}`, style: "primary" }]);
     } else {
       const slots = await sessionSlots(flow, { ...group, ids: open.map((task) => task.id) }, now);
-      const why = group.note ? `${group.note.charAt(0).toUpperCase()}${group.note.slice(1).replace(/[.!]$/, "")}.` : open.length > 1 ? "These go well in one session." : "";
       lines.push(
         "",
         slots.length
-          ? `💡 ${why ? `${why} ` : ""}**${when(slots[0], now)}**, about **${hours(group.minutes)}**?`
-          : `💡 No free ${hours(group.minutes)} left this week. Park ${open.length > 1 ? "them" : "it"} for later, or name a time.`,
+          ? `${open.length > 1 ? "One session: " : ""}**${when(slots[0], now)}**, about ${hours(group.minutes)}?`
+          : `No free ${hours(group.minutes)} left this week. Park ${open.length > 1 ? "them" : "it"}, or name a time.`,
       );
-      if (slots.length) rows.push(slots.map((at) => ({ text: when(at, now), data: `wp:at:${index}:${Math.round(at.getTime() / MINUTE)}` })));
+      // The first free time is the suggestion; the other, if any, beside it.
+      if (slots.length) rows.push(slots.map((at, n) => ({ text: when(at, now), data: `wp:at:${index}:${Math.round(at.getTime() / MINUTE)}`, ...(n === 0 ? { style: "primary" as const } : {}) })));
       rows.push([
-        { text: "⏰ Another time", data: `wp:other:${index}` },
-        { text: "🌙 Someday", data: `wp:someday:${index}` },
+        { text: "Another time", data: `wp:other:${index}` },
+        { text: "Someday", data: `wp:someday:${index}` },
+        { text: "Skip", data: `wp:skip:${index}` },
       ]);
-      rows.push([{ text: "Skip →", data: `wp:skip:${index}` }]);
     }
-    if (words) lines.push("", words);
+    lines.push(...quote);
     return { markdown: lines.join("\n"), rows };
   }
 
-  // Done: the week as set.
+  // Done: the week as set. The caption counts what follows: the priorities (numbered, as at step 1), then the sessions.
   const groups = flow.groups ?? [];
   const chosen = await goalsOf(flow.week);
-  const lines = [`### ✓ Week set · ${span(flow, now)}`];
-  if (chosen.length) lines.push("", `🏁 **Priorities:** ${chosen.map((goal) => goal.title).join(" · ")}`);
-  const sessions = [...(flow.sessions ?? [])].sort((x, y) => x.at.localeCompare(y.at));
+  const sessions = [...(flow.sessions ?? [])].sort((x, y) => x.at.localeCompare(y.at)).filter((session) => groups[session.group]);
+  const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+  const caption = [span(flow, now), chosen.length ? plural(chosen.length, "priority", "priorities") : undefined, sessions.length ? plural(sessions.length, "session") : undefined].filter(Boolean).join(" · ");
+  const lines = head("✓ Your week is set", caption);
+  if (chosen.length) lines.push("", ...chosen.map((goal, index) => `${index + 1}. ${goal.title}`));
   if (sessions.length) {
-    lines.push("", "**Sessions**");
+    lines.push("");
     for (const session of sessions) {
       const group = groups[session.group];
       const at = new Date(session.at);
-      lines.push(`- ${dayName(localDate(at))}, ${formatTime(at)} · ${group.emoji} ${group.name} (${group.ids.length})`);
+      lines.push(`- **${weekday(at)} ${formatTime(at)}** · ${group.emoji} ${group.name}`);
     }
   }
-  const parked = (flow.someday ?? []).map((index) => groups[index]).filter(Boolean);
-  if (parked.length) lines.push("", `🌙 **Someday:** ${parked.map((group) => `${group.emoji} ${group.name} (${group.ids.length})`).join(" · ")}`);
-  const skipped = (flow.skipped ?? []).map((index) => groups[index]).filter(Boolean);
-  if (skipped.length) lines.push("", `⏭ **Not planned:** ${skipped.map((group) => `${group.emoji} ${group.name} (${group.ids.length})`).join(" · ")}`);
-  if (flow.routinesMoved) lines.push("", "🔁 Routines moved to their next time.");
-  if (words) lines.push("", words);
+  const named = (indexes: number[] | undefined) => (indexes ?? []).map((index) => groups[index]).filter(Boolean).map((group) => `${group.emoji} ${group.name}`).join(", ");
+  const notes = [named(flow.someday) && `Someday: ${named(flow.someday)}`, named(flow.skipped) && `Not planned: ${named(flow.skipped)}`, flow.routinesMoved && "Missed routines moved on"].filter(Boolean);
+  if (notes.length) lines.push("", `_${notes.join(". ")}._`);
+  lines.push(...quote);
   return { markdown: lines.join("\n"), rows: [] };
 }
 

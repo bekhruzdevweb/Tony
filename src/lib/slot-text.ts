@@ -23,7 +23,8 @@ export function dayLabel(day: string, now: Date, said?: string): { when: string;
   return { when: `${relative}, ${name},`, plain: `${relative[0].toUpperCase()}${relative.slice(1)}, ${name},` };
 }
 
-export type Button = { text: string; data: string };
+/** A button; "primary" shows it blue, for the one tap a card leads to. */
+export type Button = { text: string; data: string; style?: "primary" | "success" | "danger" };
 
 const clock = (at: Date) => formatTime(at);
 const minuteId = (at: Date) => Math.round(at.getTime() / 60_000);

@@ -23,25 +23,22 @@ import { clashLinesFor } from "./brain/checks";
  * shows once, with its own "✓ Done" at the end of its line (a tap on the
  * native checkbox is not reported to the bot, so the line carries the
  * button). Parts sit under their task, each with its own "✓ Done".
- * Finished tasks fold away under "✅ Done". If Telegram refuses the rich
- * form, the HTML board below is sent instead: the same list as text, and
- * one full-width button per task, in the same order. There is exactly one
- * board, its message id is kept in settings, and it is edited in place
- * whenever anything about today changes.
+ * The day's list leads; overdue and finished tasks fold away under it. If
+ * Telegram refuses the rich form, the HTML board below is sent instead: the
+ * same list as text, and one full-width button per task, in the same order.
+ * There is exactly one board, its message id is kept in settings, and it is
+ * edited in place whenever anything about today changes.
  *
- *   📋 Sat 21 Nov
+ *   Sat 21 Nov
  *   ▰▰▰▱▱▱▱▱▱▱  4/14 done
- *
- *   ⚠️ From earlier days
- *   ☐ Fri 18:00  Develop the website            ✓ Done
- *   To do
  *   ☐ 12:00  Posting stories on Instagram 1/3   ✓ Done
  *       ☑ the new app he's building
  *       ☐ the grammar series                    ✓ Done
  *   ☐ 18:00  Shoot app tutorial on Zoom         ✓ Done
+ *   ▸ ⚠️ Overdue · 5                              (folded; open when 3 or fewer)
  *   ▸ ✅ Done · 4                                 (folded)
  *
- *   [➕ Add]  [📱 App]
+ *   [➕ Add]  [🗓 Plan week]  [📱 App]
  */
 const MAX_BUTTONS = 40;
 const BUTTON_ROOM = 17; // the label after "☐ ", about 18 characters in all
@@ -128,7 +125,6 @@ export async function boardView(day: Date): Promise<Board> {
   // Timed ones by time, then the ones with no time, his main priorities first.
   const timed = inDayOrder(byTime);
 
-  const bell = (task: Task) => (task.persistent ? " 🔔" : "");
   // A habit's run on its line ("Reading 🔥4"), from the log; nothing for a plan's sessions.
   const habits = [...carried, ...timed, ...done].some(isHabit) ? await habitStats(day).catch(() => []) : [];
   const runs = new Map(habits.filter((stats) => stats.streak >= 2).map((stats) => [stats.task.id, stats.streak]));
@@ -147,9 +143,9 @@ export async function boardView(day: Date): Promise<Board> {
   const lines = [
     ...carried.flatMap((task) => {
       const at = new Date(task.due_at!);
-      return [`☐ ⚠️ ${weekday(at)} ${clockOf(task)} ${esc(task.title)}${count(task)}${bell(task)}${fire(task)}`, ...partLines(task)];
+      return [`☐ ⚠️ ${weekday(at)} ${clockOf(task)} ${esc(task.title)}${count(task)}${fire(task)}`, ...partLines(task)];
     }),
-    ...timed.flatMap((task) => [`☐ ${clockOf(task)} ${esc(task.title)}${count(task)}${bell(task)}${fire(task)}`, ...partLines(task)]),
+    ...timed.flatMap((task) => [`☐ ${clockOf(task)} ${esc(task.title)}${count(task)}${fire(task)}`, ...partLines(task)]),
     ...done.map((task) => `☑ <s>${doneAt(task)} ${esc(task.title)}</s>${count(task)}`),
   ];
   // The one morning message (8 Dec): the same pinned list carries the day's header (the 12 weeks, the main priority)
@@ -223,12 +219,13 @@ export async function boardView(day: Date): Promise<Board> {
     ];
   };
   const openItem = (task: Task, when: string): Item => ({
-    blocks: [{ type: "paragraph", text: [{ type: "bold", text: when }, `  ${task.title}${count(task)}${bell(task)}${fire(task)}   `, tick(`td:${task.id}`)] as RichText }, ...partsOf(task)],
+    blocks: [{ type: "paragraph", text: [{ type: "bold", text: when }, `  ${task.title}${count(task)}${fire(task)}   `, tick(`td:${task.id}`)] as RichText }, ...partsOf(task)],
     has_checkbox: true,
   });
-  // An overdue line: done, or on to tomorrow, each one tap.
+  // An overdue line carries one tap, like the others (10 Dec 06:10: with "→ Tomorrow" beside "✓ Done" every
+  // overdue line broke onto two). Moving them on is one link under the list, or the week's planning.
   const overdueItem = (task: Task): Item => ({
-    blocks: [{ type: "paragraph", text: [{ type: "bold", text: `${weekday(new Date(task.due_at!))} ${clockOf(task)}` }, `  ${task.title}${count(task)}${bell(task)}${fire(task)}   `, tick(`td:${task.id}`), "  ", tick(`td:tom:${task.id}`, "→ Tomorrow")] as RichText }, ...partsOf(task)],
+    blocks: [{ type: "paragraph", text: [{ type: "bold", text: `${weekday(new Date(task.due_at!))} ${clockOf(task)}` }, `  ${task.title}${count(task)}${fire(task)}   `, tick(`td:${task.id}`)] as RichText }, ...partsOf(task)],
     has_checkbox: true,
   });
   const doneItem = (task: Task): Item => ({
@@ -240,31 +237,36 @@ export async function boardView(day: Date): Promise<Board> {
     const filled = of === 0 ? 0 : Math.round((n / of) * 10);
     return `${"▰".repeat(filled)}${"▱".repeat(10 - filled)}`;
   };
+  // The day's list leads, right under the count; what is overdue and what is done fold away beneath it, each one
+  // row until opened (10 Dec 06:10: seventeen overdue lines, each broken onto two, buried the day's five). A short
+  // overdue list (three or fewer) stays open.
   const sections: RichBlock[] = [];
   if (total === 0) sections.push({ type: "paragraph", text: "Nothing is due today, sir." });
-  if (carried.length) {
-    sections.push({ type: "heading", size: 4, text: "⚠️ Overdue" });
-    sections.push({ type: "list", items: carried.map(overdueItem) } as RichBlock);
-    if (carried.length > 1) sections.push({ type: "paragraph", text: [tick("td:all", "📅 All overdue → tomorrow")] as RichText });
-  }
-  if (timed.length) {
-    sections.push({ type: "heading", size: 4, text: "To do" });
-    sections.push({ type: "list", items: timed.map((task) => openItem(task, clockOf(task))) } as RichBlock);
-  }
+  if (timed.length) sections.push({ type: "list", items: timed.map((task) => openItem(task, clockOf(task))) } as RichBlock);
+  else if (carried.length) sections.push({ type: "paragraph", text: "Nothing else is due today, sir." });
   if (total > 0 && carried.length + timed.length === 0) sections.push({ type: "paragraph", text: "🎉 Everything for today is done, sir." });
+  if (carried.length) {
+    const moveAll = carried.length > 1 ? [{ type: "paragraph", text: [tick("td:all", "→ Move all to tomorrow")] as RichText } as RichBlock] : [];
+    sections.push({ type: "details", summary: `⚠️ Overdue · ${carried.length}`, blocks: [{ type: "list", items: carried.map(overdueItem) } as RichBlock, ...moveAll], ...(carried.length <= 3 ? { is_open: true } : {}) } as RichBlock);
+  }
   if (done.length) {
     // Finished ones fold away, so the open list stays short; the summary keeps the count in view.
     sections.push({ type: "details", summary: `✅ Done · ${done.length}`, blocks: [{ type: "list", items: done.map(doneItem) } as RichBlock] } as RichBlock);
   }
   const lastRow: RichButton[] = [{ text: "➕ Add", callback_data: "td:add" }, { text: "🗓 Plan week", callback_data: "wk:open" }];
   if (settings.app_url?.startsWith("https://")) lastRow.push({ text: "📱 App", web_app: { url: settings.app_url } });
+  // The morning's lines (the greeting, his focus, the 12 weeks, the main priority) are Tony speaking: one quote,
+  // so they read as one block rather than four loose lines.
+  const morningLines: RichBlock[] = [
+    ...(morning ? [{ type: "paragraph", text: "Good morning, sir." } as RichBlock] : []),
+    ...(focusText ? [{ type: "paragraph", text: ["🎯 ", { type: "bold", text: "Focus" }, `: ${focusText}`] as RichText } as RichBlock] : []),
+    ...(headerLines.length ? [{ type: "paragraph", text: headerLines.join("\n") } as RichBlock] : []),
+  ];
   const rich: RichMessage = {
     blocks: [
-      { type: "heading", size: 2, text: `📋 ${shortDay(day)}` },
-      { type: "paragraph", text: [bar(done.length, dayTotal), "  ", { type: "italic", text: counted }] as RichText },
-      ...(morning ? [{ type: "paragraph", text: "Good morning, sir." } as RichBlock] : []),
-      ...(focusText ? [{ type: "paragraph", text: ["🎯 ", { type: "bold", text: "Focus" }, `: ${focusText}`] as RichText } as RichBlock] : []),
-      ...(headerLines.length ? [{ type: "paragraph", text: headerLines.join("\n") } as RichBlock] : []),
+      { type: "heading", size: 2, text: shortDay(day) },
+      ...(dayTotal > 0 ? [{ type: "paragraph", text: [bar(done.length, dayTotal), "  ", { type: "italic", text: `${done.length}/${dayTotal} done` }] as RichText } as RichBlock] : []),
+      ...(morningLines.length ? [{ type: "blockquote", blocks: morningLines } as RichBlock] : []),
       ...sections,
       ...(footerLines.length ? [{ type: "paragraph", text: footerLines.join("\n") } as RichBlock] : []),
       { type: "buttons", buttons: lastRow },

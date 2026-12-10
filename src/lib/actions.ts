@@ -25,6 +25,7 @@ export function keyboardOf(rows: Button[][]): InlineKeyboard {
       if (button.data.startsWith("web:")) keyboard.webApp(button.text, button.data.slice(4));
       else if (button.data.startsWith("url:")) keyboard.url(button.text, button.data.slice(4));
       else keyboard.text(button.text, button.data);
+      if (button.style) keyboard.style(button.style);
     }
   });
   return keyboard;
