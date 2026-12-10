@@ -198,6 +198,78 @@ describe("10 Dec: /clean cleans the whole chat", () => {
   });
 });
 
+// ── 10 Dec: the week card, one message redrawn in place; his handled messages go ──
+describe("10 Dec: the week card and a clean chat, through the bot", () => {
+  const calls: { method: string; payload: Record<string, unknown> }[] = [];
+  let nextId = 600;
+  const botFor = async () => {
+    vi.stubEnv("TELEGRAM_BOT_TOKEN", "123:test");
+    const { getBot } = await import("../src/lib/bot");
+    const bot = getBot()!;
+    if (!(bot as unknown as { faked?: boolean }).faked) {
+      bot.botInfo = { id: 1, is_bot: true, first_name: "Tony", username: "tony_test_bot", can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false } as never;
+      bot.api.config.use(async (_prev, method, payload) => {
+        calls.push({ method, payload: payload as Record<string, unknown> });
+        const sends = /^send/.test(method);
+        return { ok: true, result: (sends ? { message_id: ++nextId, date: 0, chat: { id: 42, type: "private" } } : true) as never };
+      });
+      (bot as unknown as { faked?: boolean }).faked = true;
+    }
+    return bot;
+  };
+  const text = (id: number, words: string): Update => ({ update_id: id, message: { message_id: id, date: 1, chat: { id: 42, type: "private" }, from: { id: 42, is_bot: false, first_name: "B" }, text: words } }) as unknown as Update;
+  const sent = () => calls.filter((call) => /^send(Message|RichMessage)$/.test(call.method));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("'replan my week' posts the card; his answer redraws the same card; his messages go once answered", async () => {
+    calls.length = 0;
+    task({ title: "IELTS line graph study", due_at: "2026-12-08T07:00" });
+    task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00" });
+    const bot = await botFor();
+    vi.setSystemTime(at("2026-12-10T04:49"));
+    state.script = [tools(["week_talk", { action: "start" }])];
+    await bot.handleUpdate(text(501, "let's replan my week"));
+    expect(sent()).toHaveLength(1);
+    const card = JSON.stringify(sent()[0].payload);
+    expect(card).toContain("Your week");
+    expect(card).toContain("rq:0");
+    expect(card).toContain("wt:end");
+    const cardId = (state.db.rows("settings")[0].week_review as { card?: number }).card!;
+    expect(cardId).toBe(nextId);
+    // His message is gone, once answered.
+    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 501)).toBe(true);
+
+    calls.length = 0;
+    vi.setSystemTime(at("2026-12-10T04:50"));
+    state.script = [
+      tools(["week_goal", { action: "add", title: "IELTS line graph study + 1 essay", week: "this" }], ["week_goal", { action: "add", title: "Launch the course", week: "this" }]),
+      says("Two outcomes set, sir.\n\n? Which overdue first? [IELTS line graph study] [Launch the course]"),
+    ];
+    await bot.handleUpdate(text(503, "IELTS and the course launch"));
+    // Nothing new posted: the same card, redrawn with the outcomes, Tony's line and the next question.
+    expect(sent()).toHaveLength(0);
+    const edit = calls.find((call) => call.method === "editMessageText")!;
+    expect(edit.payload.message_id).toBe(cardId);
+    const drawn = JSON.stringify(edit.payload);
+    expect(drawn).toContain("Launch the course");
+    expect(drawn).toContain("💬 Two outcomes set, sir.");
+    expect(drawn).toContain("Which overdue first?");
+    expect(drawn).not.toContain("Outcome added");
+    expect(drawn).toContain("rq:1");
+    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 503)).toBe(true);
+
+    // A reminder came in after the card: the card is posted again at the bottom, the old one removed.
+    calls.length = 0;
+    state.db.insert("chat_messages", { message_id: cardId + 50, kind: "reminder", created_at: at("2026-12-10T04:55").toISOString(), deleted_at: null, protected: false, incoming: false });
+    vi.setSystemTime(at("2026-12-10T04:56"));
+    state.script = [says("Then the IELTS study first, sir.\n\n? Friday morning? [Yes] [Another day]")];
+    await bot.handleUpdate(text(560, "IELTS first"));
+    expect(sent()).toHaveLength(1);
+    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === cardId)).toBe(true);
+    expect((state.db.rows("settings")[0].week_review as { card?: number }).card).toBe(nextId);
+  });
+});
+
 // ── Phase P (25 Nov): the weekly planner. Outcomes he chooses, five at most; a waiting task placed on a day ──
 describe("Phase P: the weekly planner", () => {
   it("'my goals this week: launch the website, study 10 hours': two outcomes on this week, shown to Tony next time; a sixth is refused", async () => {
@@ -235,6 +307,10 @@ describe("Phase P: the weekly planner", () => {
     expect(told.thought?.reply).toBe(
       [
         "### 🗓 Your week · Thu 10 – Sun 13 Dec",
+        "_Step 1 of 3 · what matters most_",
+        "",
+        "🏁 **Outcomes** · none yet",
+        "",
         "⚠️ **3 overdue** · Today **0** · Fri **1** · Sat **0** · Sun **0**",
         "",
         "### Overdue that matter most",
@@ -242,7 +318,7 @@ describe("Phase P: the weekly planner", () => {
         "- [ ] Launch beginner and elementary course",
         "- [ ] Daily stretching",
         "",
-        "**What would make this week a win?** Tap one, or tell me.",
+        "**What would make this week a win?**",
       ].join("\n"),
     );
     expect(told.thought?.talk?.options).toEqual(["IELTS line graph study", "Launch beginner and elementary course"]);
@@ -251,7 +327,7 @@ describe("Phase P: the weekly planner", () => {
     const { weekTalkForPrompt } = await import("../src/lib/week-review");
     const view = (await weekTalkForPrompt(at("2026-12-10T04:10")))!;
     expect(view).toContain("REPLAN TALK is on");
-    expect(view).toContain("never paragraphs");
+    expect(view).toContain("Your words go into the week card");
     expect(view).toContain(`IELTS line graph study (Tue 8 Dec)`);
     expect(view).toContain(`#${ielts.id} IELTS line graph study`);
     expect(view).toContain(`Fri 11 Dec: 14:15 #${podcast.id} Watch: AI agents podcast.`);

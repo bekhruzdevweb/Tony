@@ -203,6 +203,23 @@ export async function retireSettled(now = new Date()): Promise<number> {
   }
 }
 
+/**
+ * Whether one of Tony's messages has been posted after this one (a reminder, a brief, the morning list): a card
+ * redrawn in place would then sit above them, out of sight, so it is posted again at the bottom instead.
+ */
+export async function buriedUnder(messageId: number): Promise<boolean> {
+  try {
+    const db = requireDb();
+    const [tracked, reminders] = await Promise.all([
+      db.from("chat_messages").select("message_id").gt("message_id", messageId).is("deleted_at", null).eq("incoming", false).limit(1),
+      db.from("reminders").select("telegram_message_id").gt("telegram_message_id", messageId).eq("state", "sent").limit(1),
+    ]);
+    return (tracked.data ?? []).length > 0 || (reminders.data ?? []).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Changes what will happen to one tracked message (for example, a tapped reminder becomes a confirmation). */
 export function setFate(messageId: number, fate: { kind?: MessageKind; deleteAfter: Date | null }): Promise<void> {
   return quietly("setFate", () =>

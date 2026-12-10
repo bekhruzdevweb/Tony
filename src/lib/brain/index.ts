@@ -23,6 +23,7 @@ import { OPEN_STATUSES, TOGETHER_TAG, type Task } from "../tasks";
 import { chat, type ChatMessage } from "./model";
 import { buildSystemPrompt, type MemoryFact, type ProjectRef, type ReminderFact } from "./prompt";
 import { tidyReply } from "./tidy";
+import { shapeReply } from "../reply-shape";
 import { asksForReply, asksForTime, claimsAction, clockTimes, isCapture, keepWords, linksIn, notesToKeep, oneQuestion, receiptOnly, statedByHim, unsaved, wantsThought, withoutClaims, withoutInternals, withoutSendClaims, ownWords } from "./reliability";
 import { buildPlan } from "../planner";
 import { decideFor, getRoutine, nearestFreeFor, taskMinutes } from "../routine";
@@ -193,6 +194,12 @@ export async function think(
   settled?: boolean;
   /** The week talk began: its card (built in code) is the reply, its likely answers are buttons. */
   talk?: { markdown: string; question: string; options: string[] };
+  /** The one question the reply asks, last and in bold, and its likely answers (buttons), from shapeReply. */
+  question?: { text: string; options: string[] };
+  /** The reply without its question (for the week card, which shows the question itself). */
+  replyBody?: string;
+  /** The week talk ended this turn: its card (this message id) is folded into a summary. */
+  talkEnded?: number;
 }> {
   const { channel = "telegram", now = new Date(), context: note, part, rejected = [], held = [] } = options;
   const tools: string[] = [];
@@ -206,6 +213,7 @@ export async function think(
   const planIdsOf = () => [...plansByDay].sort(([x], [y]) => x.localeCompare(y)).map(([, id]) => id);
   let choices: { question: string; options: string[] } | undefined;
   let talk: { markdown: string; question: string; options: string[] } | undefined;
+  let talkEnded: number | undefined;
   // Saved photos or files he asked to see again.
   let mediaIds: number[] | undefined;
   const offerIds: number[] = [];
@@ -336,6 +344,7 @@ export async function think(
             plansByDay.set(planned, planId);
           }
           if (call.function.name === "week_talk" && (outcome as { card?: unknown }).card) talk = (outcome as unknown as { card: NonNullable<typeof talk> }).card;
+          if (call.function.name === "week_talk" && typeof (outcome as { card_id?: unknown }).card_id === "number") talkEnded = (outcome as unknown as { card_id: number }).card_id;
           if (call.function.name === "media" && Array.isArray((outcome as { media_ids?: unknown }).media_ids)) mediaIds = (outcome as unknown as { media_ids: number[] }).media_ids;
           if (call.function.name === "ask") {
             // Only times that are actually free are offered as buttons.
@@ -791,13 +800,18 @@ export async function think(
   // Cited web pages, as links under the answer (a page he sent himself is not listed back to him).
   const listed = [...sources].filter(([url]) => !fetched.some((page) => page.url === url) && !reply!.includes(url)).slice(0, 4);
   if (listed.length > 0) reply = `${reply}\n\n**Sources**\n${listed.map(([url, title]) => `- [${title.replace(/[[\]]/g, "")}](${url})`).join("\n")}`;
+  // One shape for every reply (10 Dec): the words, what changed, and the one question last, in bold, its likely
+  // answers as buttons. The week card is already in its shape.
+  const shaped = talk ? undefined : shapeReply(reply);
+  if (shaped) reply = shaped.markdown;
+  const question = shaped?.question;
   await logMessage("tony", reply, channel);
   // Only done, dropped or moved: the confirmation goes from the chat soon after (22 Nov: "after i complete
   // the task ... chat is getting worse"). Anything added, noted or asked keeps the usual hours.
   const settling = (change: { tool: DoneAction["tool"]; wrote?: Record<string, unknown> }) =>
     change.tool === "complete_task" || (change.tool === "update_task" && Boolean(change.wrote) && Object.keys(change.wrote!).every((key) => ["status", "due_at", "day"].includes(key)));
   const settled = changes.size > 0 && [...changes.values()].every(settling) && saved.length + remembered.length + forgotten.length + routineSet.length + ruleLines.length === 0 && !clash && !slot && !proposal;
-  return { talk, reply, tools, titles, planId, ...(plansByDay.size > 1 ? { planIds: planIdsOf() } : {}), choices, mediaIds, offerIds: offerIds.filter(Number.isFinite), fetched, clash, askComplete, slot, areaAsk, proposal, sendItems, showRules, showUndo, libraryChoices, changed: [...changes.keys()], settled };
+  return { talk, question, replyBody: shaped?.body, talkEnded, reply, tools, titles, planId, ...(plansByDay.size > 1 ? { planIds: planIdsOf() } : {}), choices, mediaIds, offerIds: offerIds.filter(Number.isFinite), fetched, clash, askComplete, slot, areaAsk, proposal, sendItems, showRules, showUndo, libraryChoices, changed: [...changes.keys()], settled };
 }
 
 /** A day he named, without a time: he is asked (best first), Tony's own pick for an "auto" kind, or two halves offered. */

@@ -97,6 +97,21 @@ const label = (text: string, max = 40) => {
  * ticking list (each gets ✓ Done), and one question with tappable answers.
  */
 export async function replanCard(now = new Date()): Promise<TalkCard> {
+  const { markdown, question, options } = await weekCard(now, {});
+  return { markdown, question: question!, options };
+}
+
+/** What the week card shows beyond its counts: Tony's words and his question, or the summary once it is over. */
+export type CardView = { say?: string; question?: string; ended?: boolean };
+
+const STEP_NAMES = ["what matters most", "the overdue", "the days"];
+
+/**
+ * The week card (10 Dec: "one message that updates in place"): the week as it stands in the database, drawn the
+ * same way every time: the outcomes, the overdue count and the days, the overdue that matter most with ✓ Done,
+ * then Tony's latest line and the one question. Each answer redraws it; nothing new is posted.
+ */
+export async function weekCard(now: Date, view: CardView): Promise<{ markdown: string; question?: string; options: string[]; step: number }> {
   const db = requireDb();
   const today = localDate(now);
   const monday = weekStart(today);
@@ -109,41 +124,77 @@ export async function replanCard(now = new Date()): Promise<TalkCard> {
   const top = [...overdue]
     .sort((x, y) => Number(Boolean(y.main_priority)) - Number(Boolean(x.main_priority)) || Number(Boolean(x.repeat_rule)) - Number(Boolean(y.repeat_rule)) || x.priority - y.priority || x.due_at!.localeCompare(y.due_at!))
     .slice(0, 3);
-  const outcomes = goals.filter((goal) => goal.week_start === monday && !goal.done);
+  const outcomes = goals.filter((goal) => goal.week_start === monday);
   const twelve = cycle && cycle.status.state === "running" ? cycle.goals.filter((goal) => !goal.done) : [];
+  const step = outcomes.length === 0 ? 1 : overdue.length ? 2 : 3;
 
   const days: string[] = [];
   for (let day = today; day <= sunday; day = shiftDay(day, 1)) days.push(day);
   const counts = days.map((day) => `${day === today ? "Today" : weekdayShort(day)} **${on(day)}**`).join(" · ");
-  const lines = [`### 🗓 Your week · ${today.slice(0, 7) === sunday.slice(0, 7) ? dayName(today).replace(/ \w+$/, "") : dayName(today)} – ${dayName(sunday)}`, `${overdue.length ? `⚠️ **${overdue.length} overdue** · ` : "✅ Nothing overdue · "}${counts}`];
+  const span = `${today.slice(0, 7) === sunday.slice(0, 7) ? dayName(today).replace(/ \w+$/, "") : dayName(today)} – ${dayName(sunday)}`;
+  const lines = [`### ${view.ended ? "✓ Week set" : "🗓 Your week"} · ${span}`];
+  if (!view.ended) lines.push(`_Step ${step} of 3 · ${STEP_NAMES[step - 1]}_`);
   if (twelve.length) lines.push(`🎯 12 weeks: ${twelve.map((goal) => `**${goal.title}**`).join(" · ")}`);
-  if (outcomes.length) lines.push(`🏁 This week: ${outcomes.map((goal) => `**${goal.title}**`).join(" · ")}`);
-  if (top.length) lines.push("", "### Overdue that matter most", ...top.map((task) => `- [ ] ${task.title}`));
+  lines.push("", outcomes.length ? "🏁 **Outcomes**" : "🏁 **Outcomes** · none yet");
+  if (outcomes.length) lines.push(...outcomes.map((goal) => `- ${goal.done ? `~~${goal.title}~~` : goal.title}`));
+  lines.push("", `${overdue.length ? `⚠️ **${overdue.length} overdue** · ` : "✅ Nothing overdue · "}${counts}`);
+  if (!view.ended && step <= 2 && top.length) lines.push("", "### Overdue that matter most", ...top.map((task) => `- [ ] ${task.title}`));
 
-  // The answers he is likely to give, as buttons: his outcomes if he chose them; otherwise his 12-week goals and
-  // the overdue things that matter most.
-  const question = outcomes.length ? "Which of these comes first this week?" : "What would make this week a win?";
-  const pool = outcomes.length ? outcomes.map((goal) => goal.title) : [...twelve.map((goal) => goal.title), ...top.filter((task) => !task.repeat_rule).map((task) => task.title)];
-  const options = [...new Set(pool.map((title) => label(title)))].slice(0, 3);
-  lines.push("", `**${question}** ${options.length ? "Tap one, or tell me." : "Tell me in a few words."}`);
-  return { markdown: lines.join("\n"), question, options };
+  // Tony's latest words, under the week: what changed is already in the sections above, so an outcome's receipt goes.
+  const say = (view.say ?? "")
+    .split("\n")
+    .filter((line) => !/Outcome added/i.test(line))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (say) lines.push("", say.replace(/^(?![-*+#|>]|\d+[.)])/, "💬 "));
+
+  // The opening question, unless Tony asks his own; his likely answers as buttons.
+  let question = view.question;
+  let options: string[] = [];
+  if (!view.ended && question === undefined && !say) {
+    question = outcomes.length ? "Which of these comes first this week?" : "What would make this week a win?";
+    const pool = outcomes.length ? outcomes.filter((goal) => !goal.done).map((goal) => goal.title) : [...twelve.map((goal) => goal.title), ...top.filter((task) => !task.repeat_rule).map((task) => task.title)];
+    options = [...new Set(pool.map((title) => label(title)))].slice(0, 3);
+  }
+  if (question) lines.push("", `**${question}**`);
+  if (view.ended) lines.push("", "_Ask me to look at the week again any time._");
+  return { markdown: lines.join("\n"), question, options, step };
+}
+
+type TalkState = { at: string; facts: string; mode?: "review" | "replan"; card?: number };
+
+/** The week talk in progress, if any: the replanning kind, within its hours. */
+export async function liveTalk(now = new Date()): Promise<TalkState | undefined> {
+  const state = ((await getSettings().catch(() => undefined)) as { week_review?: TalkState | null } | undefined)?.week_review;
+  if (!state?.at || state.mode !== "replan" || now.getTime() - new Date(state.at).getTime() > TALK_HOURS * 60 * 60_000) return undefined;
+  return state;
+}
+
+/** The message the week card lives in, kept so each answer redraws it. */
+export async function setTalkCard(messageId: number): Promise<void> {
+  const state = ((await getSettings().catch(() => undefined)) as { week_review?: TalkState | null } | undefined)?.week_review;
+  if (!state) return;
+  await updateSettings({ week_review: { ...state, card: messageId } } as never).catch(() => undefined);
 }
 
 /** He wants to rethink the rest of the week by talking it through: the facts go into Tony's view for a few hours. */
 export async function startReplanTalk(now = new Date()): Promise<{ facts: string; card: TalkCard }> {
   const [facts, card] = await Promise.all([replanFacts(now), replanCard(now)]);
-  await updateSettings({ week_review: { at: now.toISOString(), facts, mode: "replan" } } as never);
+  // A talk already on keeps its card, so the new one can replace it.
+  const before = await liveTalk(now);
+  await updateSettings({ week_review: { at: now.toISOString(), facts, mode: "replan", ...(before?.card ? { card: before.card } : {}) } } as never);
   return { facts, card };
 }
 
 /** How Tony talks while he replans the week with him. */
 export const REPLAN_RULES = [
-  "REPLAN TALK is on: he is rethinking the rest of his week with you, by talking, like with a coach. You are not a scheduler printing a plan. He has already seen the week card (the counts, the overdue that matter most, and the question what would make the week a win).",
-  "- Write for Telegram, never paragraphs: one point per line, at most five lines, bold only the key word or number. His tasks always as a task list (\"- [ ] Title\", one per line, by their titles; Tony adds ✓ Done to each), never inside a sentence. End with one question on its own line, in bold.",
-  "- When the answers to your question can be guessed (do it this week, park it, drop it; a day; which of two tasks), call ask with two to four short options so he can tap. Only ask's question is shown, so put the one or two lines you want to say before the question inside it.",
-  "- Go step by step: what matters most this week (his outcomes; if he names some, add them with week_goal), then the overdue pile (two or three at a time: this week, park, or drop?), then where the big things go.",
-  "- Suggest concretely, with a reason (\"Friday morning is free: the IELTS study could go there\"), and change only what he agrees to. When he decides, do it at once with the task tools (update_task, big3, week_goal; drop only with his tap) and confirm in one line.",
-  "- Never send the whole week, a table or a day-by-day list, and never call plan unless he hands it over in so many words (\"just plan it\", \"you decide\", \"fill the week\"). When the main points are settled, sum up in two or three lines.",
+  "REPLAN TALK is on: he is rethinking the rest of his week with you, by talking, like with a coach. You are not a scheduler printing a plan.",
+  "- Your words go into the week card, one message Tony redraws each turn under the week's outcomes, overdue count and days. So write ONE short line (what you did or think, at most 20 words), then the question line. Never list his outcomes, the overdue count or the days again; a list only of the two or three tasks you are asking about (\"- [ ] Title\").",
+  "- Every turn ends with the question line, \"? Question [answer] [answer]\", its likely answers in brackets (do it this week, park it, drop it; a day; which of two). Tony shows them as buttons.",
+  "- Go step by step: what matters most this week (his outcomes: add each he names with week_goal), then the overdue pile (two or three at a time: this week, park, or drop?), then where the big things go.",
+  "- Suggest concretely, with a reason (\"Friday morning is free: the IELTS study could go there\"), and change only what he agrees to. When he decides, do it at once with the task tools (update_task, big3, week_goal; drop only with his tap).",
+  "- Never call plan unless he hands it over in so many words (\"just plan it\", \"you decide\"). When the main points are settled, or he moves on to something else, call week_talk end: the card folds into a summary.",
 ].join("\n");
 
 /** Tony's prompt while a talk is on: the facts and how to talk. Nothing otherwise (and nothing before migration 0037). */
@@ -160,7 +211,9 @@ export async function weekTalkForPrompt(now = new Date()): Promise<string | unde
   ].join("\n");
 }
 
-/** The talk is over: planning has begun. */
-export async function endWeekTalk(): Promise<void> {
+/** The talk is over (or planning has begun): returns the week card's message, if there was one, to fold it. */
+export async function endWeekTalk(): Promise<number | undefined> {
+  const state = ((await getSettings().catch(() => undefined)) as { week_review?: TalkState | null } | undefined)?.week_review;
   await updateSettings({ week_review: null } as never).catch(() => undefined);
+  return state?.mode === "replan" && state.card ? state.card : undefined;
 }

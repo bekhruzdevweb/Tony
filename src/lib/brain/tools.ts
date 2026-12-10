@@ -1051,8 +1051,8 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
 
     case "week_talk": {
       if (args.action === "end") {
-        await endWeekTalk();
-        return { ok: true, ended: true };
+        const card = await endWeekTalk();
+        return { ok: true, ended: true, ...(card ? { card_id: card } : {}), note: "The week card now shows the summary. Say one short line, or nothing." };
       }
       const { facts, card } = await startReplanTalk(now);
       // The card is his answer (built in code, shown with its buttons); the model says nothing more this turn.

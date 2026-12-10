@@ -308,6 +308,27 @@ export function keepLines(markdown: string): string {
 }
 
 /**
+ * Redraws one of Tony's rich messages in place (the week card, 10 Dec). Returns false when Telegram will not
+ * (the message is gone or too old), so the caller can post it anew. A redraw with buttons inside the text that
+ * Telegram refuses is tried once more without them.
+ */
+export async function editMarkdown(bot: Bot, chatId: number, messageId: number, raw: string, options: { keyboard?: InlineKeyboard; fallback?: string } = {}): Promise<boolean> {
+  const attempt = async (text: string) => {
+    try {
+      await bot.api.editMessageText(chatId, messageId, { markdown: keepLines(text) }, { reply_markup: options.keyboard });
+      return true;
+    } catch (error) {
+      return /message is not modified/i.test(String((error as { description?: string })?.description ?? error)) ? true : error;
+    }
+  };
+  const first = await attempt(raw);
+  if (first === true) return true;
+  if (options.fallback !== undefined && options.fallback !== raw && (await attempt(options.fallback)) === true) return true;
+  console.error("Could not redraw the message in place:", first);
+  return false;
+}
+
+/**
  * Sends one of the brain's replies: rich markdown as a rich message, or, if
  * Telegram refuses it, the same reply converted to HTML.
  */

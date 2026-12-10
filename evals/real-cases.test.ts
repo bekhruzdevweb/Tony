@@ -1010,7 +1010,8 @@ describe("Phase 2 · a companion first: Tony's own words, one receipt line", () 
       "Which group do you want to fill first?",
     ].join("\n");
     const result = await run("help me plan my course launch", "2026-11-20T21:00", [says(plan)]);
-    expect(result.replies[0]).toBe(plan);
+    // 10 Dec: the closing question stands last, in bold.
+    expect(result.replies[0]).toBe(plan.replace("Which group do you want to fill first?", "**Which group do you want to fill first?**"));
     expect(tasks()).toHaveLength(0);
     const thought = thoughtOf(result)!;
     expect(thought.choices).toBeUndefined();
@@ -1095,7 +1096,7 @@ describe("21 Nov 20:21 · the video he labelled 'ideas for my reels'", () => {
     const buttons = thought?.libraryChoices?.map((option) => option.data) ?? [];
     expect(buttons).toEqual(expect.arrayContaining([`lib:send:media:${reels.id}`, `lib:send:media:${motivation.id}`, `lib:send:media:${later.id}`]));
     expect(buttons).not.toContain("lib:send:library:1");
-    expect(result.replies[0]).toBe("Which one do you mean, sir?");
+    expect(result.replies[0]).toBe("**Which one do you mean, sir?**");
   });
 
   it("the library list the brain sees: both labelled videos are there behind the 5-photo album and the newer video; the album is one line; his label leads 'Fits his words best'", async () => {

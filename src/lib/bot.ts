@@ -2,7 +2,7 @@ import "server-only";
 import { Bot, Context, InlineKeyboard, InputFile } from "grammy";
 import type { Message, MessageOrigin, Update } from "grammy/types";
 import { askForSlot, keyboardOf, runAction } from "./actions";
-import { startWeekTalk } from "./week-review";
+import { endWeekTalk, liveTalk, setTalkCard, startWeekTalk, weekCard, type CardView } from "./week-review";
 import { backToInbox, markTop, nextTask, openWeekSession, otherDay, placeOn, setTime, settle, summary as weekSummary, timeStep } from "./week-session";
 import { answerFreeTime, freeTimeList, backToFreeTime } from "./free-time";
 import { laterToday } from "./followups";
@@ -15,6 +15,7 @@ import { describeUrl } from "./library-rules";
 import { linksIn, ownWords } from "./brain/reliability";
 import { runEvening } from "./briefs";
 import {
+  buriedUnder,
   CONFIRMATION_HOURS,
   deleteNow,
   DONE_CONFIRMATION_MINUTES,
@@ -48,7 +49,7 @@ import { addScheduledTask, otherReminderMessages, scheduleReminder, taskForRemin
 import { createLoginCode } from "./session";
 import { getSettings, setPendingSlot, updateSettings } from "./settings";
 import { OPEN_STATUSES, type Task } from "./tasks";
-import { boldTimes, editRich, markdownToHtml, sendMarkdown, sendRich, spokenFromMarkdown } from "./rich";
+import { boldTimes, editMarkdown, editRich, markdownToHtml, sendMarkdown, sendRich, spokenFromMarkdown } from "./rich";
 import { cleanFromCommand } from "./sweep";
 import { claimsSent, givesTime } from "./brain/checks";
 import { CLEANED, handleMessage, type Thought } from "./brain/handle";
@@ -1101,6 +1102,33 @@ export function getBot(): Bot | undefined {
       return;
     }
 
+    // "✓ Done for now" on the week card: the talk ends and the card folds into the week's summary. Plain code.
+    if (payload === "wt:end") {
+      await ctx.answerCallbackQuery({ text: "Week set, sir." }).catch(() => undefined);
+      const card = await endWeekTalk();
+      if (chatId !== undefined) await foldTalkCard(chatId, card ?? tapped?.message_id ?? 0);
+      return;
+    }
+
+    // An answer tapped under a reply's question ("rq:<n>" or "rq:other", 10 Dec): the message keeps its words and
+    // its ✓ Done lines; its question's buttons go, and the tap is his answer.
+    if (payload.startsWith("rq:")) {
+      const pick = payload.slice(3);
+      const { pending_choices: pending } = await getSettings();
+      await ctx.answerCallbackQuery(pick === "other" ? { text: "Tell me in your words, sir." } : undefined).catch(() => undefined);
+      // On the week card, the buttons stay until the card is redrawn with the next question.
+      const onCard = tapped !== undefined && (await liveTalk().catch(() => undefined))?.card === tapped.message_id;
+      if (!onCard) await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => undefined);
+      if (pick === "other") {
+        await updateSettings({ pending_note: `You asked him: "${pending?.question ?? "your last question"}". He will answer in his own words; his next message is that answer.`, pending_note_at: new Date().toISOString() });
+        return;
+      }
+      const chosen = pending?.options[Number(pick)];
+      if (!chosen) return;
+      await answer(ctx, chosen, { note: `He tapped "${chosen}" as his answer to your question: "${pending!.question}". Act on it; do not ask it again.` });
+      return;
+    }
+
     // An answer tapped on the week talk's card ("wt:<n>" or "wt:other"): the card keeps its words and its ✓ Done
     // lines, only its answer buttons go, and the talk goes on from his choice.
     if (payload.startsWith("wt:")) {
@@ -1275,7 +1303,7 @@ export function getBot(): Bot | undefined {
 
   // One path for typed and spoken messages: his message, request by request, each confirmed on its own.
   // Returns what Tony said and whether something was confirmed done.
-  const answer = async (ctx: Context, text: string, options: { note?: string; keepHours?: number; link?: string } = {}): Promise<{ reply: string; confirmed: boolean; completed: boolean }> => {
+  const answer = async (ctx: Context, text: string, options: { note?: string; keepHours?: number; link?: string } = {}): Promise<{ reply: string; confirmed: boolean; completed: boolean; failed: boolean }> => {
     let context = options.note;
     const replied = ctx.message?.reply_to_message;
     const repliedTo = replied?.message_id;
@@ -1306,6 +1334,7 @@ export function getBot(): Bot | undefined {
     const replies: string[] = [];
     let confirmed = false;
     let completed = false;
+    let failed = false;
     for (const item of handled) {
       if (item.kind === "clean") {
         // "Clean the chat": the same sweep as /clean, in plain code.
@@ -1361,6 +1390,7 @@ export function getBot(): Bot | undefined {
         continue;
       }
       if (item.kind === "failed") {
+        failed = true;
         // Nothing was saved: his words are never turned into a task on the model's absence.
         const deleteAfter = new Date(Date.now() + ERROR_MINUTES * 60_000);
         await say(ctx, item.reply, { kind: "error", deleteAfter });
@@ -1372,7 +1402,21 @@ export function getBot(): Bot | undefined {
       confirmed ||= result.confirmed;
       completed ||= result.completed;
     }
-    return { reply: replies.join("\n\n"), confirmed, completed };
+    return { reply: replies.join("\n\n"), confirmed, completed, failed };
+  };
+
+  /**
+   * His typed words and voice notes go once Tony has answered them (10 Dec: "yes, delete them once handled"), so
+   * the chat holds the pinned list and Tony's answers. Not a message with a link, a photo, a file or a post he
+   * forwarded (those are things he keeps), and nothing when the answer failed: then he may want to send it again.
+   */
+  const tidyHis = async (chatId: number, messages: Message[]) => {
+    for (const message of messages) {
+      const words = message.text ?? "";
+      const keep = Boolean(message.photo || message.video || message.video_note || message.document || message.animation || message.forward_origin || message.caption || linksIn(words).length);
+      if (keep || !(message.text || message.voice || message.audio)) continue;
+      await deleteNow(bot, chatId, message.message_id);
+    }
   };
 
   /** Sends saved originals back; says only what Telegram confirmed it delivered. */
@@ -1510,6 +1554,48 @@ export function getBot(): Bot | undefined {
     await requireDb().from("events").update({ detail: { ...row.detail, markdown } }).eq("id", row.id);
   };
 
+  /** A question's likely answers, one per row, and a way to answer in his own words. Taps are "rq:<n>" / "rq:other". */
+  const questionKeyboard = (answers: string[], extra?: (keyboard: InlineKeyboard) => void) => {
+    const keyboard = new InlineKeyboard();
+    answers.forEach((answer, index) => keyboard.text(answer.slice(0, 60), `rq:${index}`).row());
+    keyboard.text("✏️ Something else", "rq:other");
+    extra?.(keyboard);
+    return keyboard;
+  };
+
+  /**
+   * The week card, drawn from the database each time (10 Dec): redrawn in place when it is still the latest of
+   * Tony's messages, posted again at the bottom (and the old one removed) when something came after it.
+   */
+  const drawTalkCard = async (chatId: number, view: CardView, answers: string[], existing?: number, openingQuestion?: string) => {
+    const card = await weekCard(new Date(), { ...view, question: view.question ?? openingQuestion });
+    const asked = card.question;
+    const choices = answers.length ? answers : card.options;
+    const keyboard = asked && choices.length ? questionKeyboard(choices, (keys) => keys.row().text("✓ Done for now", "wt:end")) : new InlineKeyboard().text("✓ Done for now", "wt:end");
+    await updateSettings({ pending_choices: asked && choices.length ? { question: asked, options: choices } : null }).catch(() => undefined);
+    const shown = boldTimes(card.markdown);
+    const ticks = hasTaskList(shown) ? withTicks(shown, await openTaskTitles()) : undefined;
+    const markdown = ticks?.markdown ?? shown;
+    const fallback = ticks?.ticked.length ? withoutTicks(markdown) : undefined;
+    let id = existing;
+    const redrawn = existing !== undefined && !(await buriedUnder(existing)) && (await editMarkdown(bot, chatId, existing, markdown, { keyboard, fallback }));
+    if (!redrawn) {
+      id = await sendMarkdown(bot, chatId, markdown, { keyboard, ...(fallback !== undefined ? { fallback } : {}) });
+      // Kept on record as a plan: the next morning's list takes a card left behind with it.
+      await track(id, "plan");
+      if (existing !== undefined) await deleteNow(bot, chatId, existing);
+    }
+    await setTalkCard(id!);
+    if (ticks?.ticked.length) await logEvent("list_reply", { message_id: id, markdown });
+  };
+
+  /** The talk is over: its card shows the week as set, with no buttons. */
+  const foldTalkCard = async (chatId: number, cardId: number) => {
+    const card = await weekCard(new Date(), { ended: true });
+    await editMarkdown(bot, chatId, cardId, boldTimes(card.markdown));
+    await updateSettings({ pending_choices: null }).catch(() => undefined);
+  };
+
   /** Shows what the brain did for one request: the reply, its buttons, a plan or a question. */
   const present = async (ctx: Context, text: string, thought: Thought, options: { keepHours?: number; link?: string }): Promise<{ reply: string; confirmed: boolean; completed: boolean }> => {
     {
@@ -1553,6 +1639,14 @@ export function getBot(): Bot | undefined {
         return { reply, confirmed: false, completed: false };
       }
       if (choices && ctx.chat) {
+        // During the week talk the question goes into its card, like every other turn of the talk.
+        const liveCard = (await liveTalk().catch(() => undefined))?.card;
+        if (liveCard !== undefined) {
+          const lines = choices.question.trim().split("\n");
+          const asked = lines.pop()!.replace(/\*\*/g, "").trim();
+          await drawTalkCard(ctx.chat.id, { say: lines.join("\n").trim() || undefined, question: asked }, choices.options, liveCard);
+          return { reply, confirmed: false, completed: false };
+        }
         // A question with guessable answers arrives as buttons, plus a way to say something else.
         const keyboard = new InlineKeyboard();
         choices.options.forEach((option, index) => keyboard.text(option, `ch:${index}`).row());
@@ -1571,16 +1665,36 @@ export function getBot(): Bot | undefined {
         return { reply: view.text, confirmed: false, completed: false };
       }
       const confirmed = tools.some((tool) => MUTATING.includes(tool));
+      // The week talk ended this turn: its card folds into the week's summary; Tony's few words, if any, go with it.
+      if (thought.talkEnded !== undefined && ctx.chat) {
+        await foldTalkCard(ctx.chat.id, thought.talkEnded);
+        // A sign-off line adds nothing to the summary; an answer to something else, or a change, is still sent.
+        const lines = (thought.replyBody ?? "").split("\n").filter((line) => line.trim()).length;
+        if (!thought.question && !thought.changed?.length && lines <= 1) return { reply, confirmed: false, completed: false };
+      }
+      // While the week talk is on, Tony's words go into its card, redrawn in place: nothing new is posted (10 Dec:
+      // "one message that updates in place"). Anything with buttons of its own (a time to pick, a proposal) is
+      // still its own message.
+      const live = ctx.chat && !thought.talk ? await liveTalk().catch(() => undefined) : undefined;
+      const plainTurn = !thought.slot && !thought.proposal && !thought.areaAsk && !clash && !thought.libraryChoices?.length && !thought.showRules && !(offerIds?.length) && !thought.sendItems?.length && !thought.askComplete && !options.link;
+      if (live?.card && plainTurn && ctx.chat) {
+        await drawTalkCard(ctx.chat.id, { say: thought.replyBody ?? reply, question: thought.question?.text }, thought.question?.options ?? [], live.card);
+        return { reply, confirmed, completed: tools.includes("complete_task") };
+      }
+      // The week talk begins: its card, its likely answers as buttons; any earlier card goes.
+      if (thought.talk && ctx.chat) {
+        const earlier = (await liveTalk().catch(() => undefined))?.card;
+        await drawTalkCard(ctx.chat.id, {}, thought.talk.options, undefined, thought.talk.question);
+        if (earlier) await deleteNow(bot, ctx.chat.id, earlier);
+        return { reply, confirmed: false, completed: false };
+      }
       // Offers under the reply, acted on in plain code when tapped: a task suggested in conversation,
       // or a link he sent (now summarised) to save or to turn into a task.
       let keyboard = await offerButtons(offerIds ?? [], options.link, fetched ?? [], reply);
-      // The week talk's card (10 Dec): his likely answers as buttons, one tap each, and a way to say it in his words.
-      if (thought.talk) {
-        const talkKeyboard = new InlineKeyboard();
-        thought.talk.options.forEach((option, index) => talkKeyboard.text(option, `wt:${index}`).row());
-        talkKeyboard.text("✏️ Something else", "wt:other");
-        keyboard = talkKeyboard;
-        await updateSettings({ pending_choices: { question: thought.talk.question, options: thought.talk.options } }).catch(() => undefined);
+      // The one question of the reply, last and in bold: its likely answers as buttons, and a way to say it in his words.
+      if (!keyboard && thought.question?.options.length) {
+        keyboard = questionKeyboard(thought.question.options);
+        await updateSettings({ pending_choices: { question: thought.question.text, options: thought.question.options } }).catch(() => undefined);
       }
       // Every part ticked: [✓ Mark done] [Not yet], never done without asking.
       if (thought.askComplete) keyboard = completeKeyboard(thought.askComplete.taskId);
@@ -1879,9 +1993,10 @@ export function getBot(): Bot | undefined {
     const typed = updates.map((update) => update.message?.text ?? "").join("\n");
     for (const url of linksIn(typed)) await saveToLibrary({ kind: "link", url, title: await fetchTitle(url, 3_000).catch(() => describeUrl(url)), description: wordsAround(parts.join("\n")), source: "sent" });
     if (savedId) await updateSettings({ last_shared_media_id: savedId }).catch(() => undefined);
-    const { reply } = await answer(ctx, parts.join("\n\n"), {
+    const { reply, failed } = await answer(ctx, parts.join("\n\n"), {
       note: `He sent these ${updates.length} messages together, within a minute: they are ONE request. Handle them as one, answer once.${spoken ? " One was a voice note; its transcript is included, so you did hear him." : ""}`,
     });
+    if (!failed && ctx.chat) await tidyHis(ctx.chat.id, updates.flatMap((update) => (update.message ? [update.message] : [])));
     if (shared) await updateSettings({ last_shared_text: shared.slice(0, 2000), last_shared_at: new Date().toISOString() }).catch(() => undefined);
     void reply;
   };
@@ -1917,10 +2032,11 @@ export function getBot(): Bot | undefined {
     // A link with a request ("remind me to watch this on Monday") is a task: the link goes into its notes.
     const rest = found ? text.replace(found, " ").trim() : "";
     const link = found && !(wantsSomething(rest) || givesTime(rest) || dayFromText(rest, new Date())) ? found : undefined;
-    const { reply } = await answer(ctx, text, link ? {
+    const { reply, failed } = await answer(ctx, text, link ? {
       link,
       note: `He sent a link: ${link}. Read it with web_fetch and sum it up: one line on what it is, then the key points as a short list. If he also asked something about it, answer that. Do not add a task or save anything yourself: Save and Task buttons are shown under your reply.`,
     } : {});
+    if (!failed) await tidyHis(ctx.chat.id, [ctx.message]);
     // Every link he sends goes into his library, with its title (phase b).
     for (const url of linksIn(text)) await saveToLibrary({ kind: "link", url, title: await pageTitle(url).catch(() => describeUrl(url)), description: wordsAround(text), source: "sent" });
     // "Tell me what's left", "say it": he asked to hear it, so the summary is spoken too.
@@ -1953,10 +2069,11 @@ export function getBot(): Bot | undefined {
     }
     if (!text) return ctx.reply("I heard only silence, sir. Would you say that again?");
     // Replies to a voice note are kept for a day before any tidying.
-    const { reply, confirmed, completed } = await answer(ctx, text, {
+    const { reply, confirmed, completed, failed } = await answer(ctx, text, {
       note: "He said this in a voice note; this is its transcript, so you did hear him.",
       keepHours: VOICE_REPLY_HOURS,
     });
+    if (!failed) await tidyHis(ctx.chat.id, [ctx.message]);
 
     // Spoken to, Tony answers aloud as well (when a voice is configured):
     // cheerfully when a task was just ticked off, softly late in the evening.

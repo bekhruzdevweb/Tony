@@ -180,10 +180,18 @@ export function heldToGivenTime(due: Date, said: string, now: Date): Date | unde
  * questions to answer, and stay as they are ("- Beginners: what stops them?").
  */
 export function oneQuestion(reply: string): string {
-  let seen = false;
-  return reply
-    .split("\n")
-    .map((line) => {
+  const lines = reply.split("\n");
+  // The model's own question line ("? Which one? [A] [B]", 10 Dec) is the one question: kept whole, the last one wins.
+  const asking = (line: string) => /^\s*(?:\*\*|_)?\?\s/.test(line);
+  let protocol = -1;
+  lines.forEach((line, index) => {
+    if (asking(line)) protocol = index;
+  });
+  let seen = protocol >= 0;
+  return lines
+    .map((line, index) => {
+      if (index === protocol) return line;
+      if (asking(line)) return "";
       if (/^\s*([-*•]|\d+\.|#|\||>)/.test(line)) return line;
       const kept = line.replace(/[^.?!\n]*\?+/g, (question) => {
         if (!seen) {
