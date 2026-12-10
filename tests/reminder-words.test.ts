@@ -22,6 +22,6 @@ describe("the nudge said aloud after two went unanswered", () => {
   it("the written step it goes with still says when Tony checks again", () => {
     const task = { id: 94, title: "Discuss going to Tashkent", due_at: at("2026-11-23T10:45").toISOString() } as never;
     const step = persistentReminder(task, 3, at("2026-11-23T13:00"), at("2026-11-23T14:00"));
-    expect(step.text).toBe("Still nothing logged for <b>Discuss going to Tashkent</b>, sir. I'll check again at <b>14:00</b>.");
+    expect(step.text).toBe("<b>Discuss going to Tashkent</b>\n<i>Still open. I'll check again at 14:00.</i>");
   });
 });

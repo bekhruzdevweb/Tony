@@ -472,7 +472,7 @@ export async function planView(plan: Plan, now = new Date(), mode: "view" | "adj
   const why = (item: PlanItem) => (plan.scope !== "week" && item.why && item.why !== OWN_TIME ? `\n      ${i(item.why)}` : "");
   type Line = { at: Date; html: string };
   const lines: Line[] = [
-    ...fixed.map((task) => ({ at: new Date(task.due_at!), html: `${task.anytime ? i("any time") : code(clockOf(task))} ${esc(task.title)}${task.persistent ? " 🔔" : ""}` })),
+    ...fixed.map((task) => ({ at: new Date(task.due_at!), html: `${task.anytime ? i("any time") : code(clockOf(task))} ${esc(task.title)}` })),
     ...plan.items.map((item) => ({ at: new Date(item.at), html: `${code(formatTime(new Date(item.at)))} ➕ ${b(item.title)}${why(item)}` })),
   ].sort((x, y) => x.at.getTime() - y.at.getTime());
 

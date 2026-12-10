@@ -23,6 +23,8 @@ export type Row = { text: string; data: string; style?: "primary" }[];
 export type FlowView = { markdown: string; rows: Row[] };
 
 const MINUTE = 60_000;
+/** How many of last week's unfinished step 2 names before "And N more". */
+const LEFT_SHOWN = 10;
 /** How long the planning stays open after it began. */
 const FLOW_HOURS = 4;
 const TZ = "Asia/Tashkent";
@@ -109,7 +111,7 @@ const GROUP_TOOL: ToolDefinition = {
   type: "function",
   function: {
     name: "groups",
-    description: "Give the groups.",
+    description: "Give the order to plan them in: each task on its own, or the few steps of one piece of work together.",
     parameters: {
       type: "object",
       properties: {
@@ -118,12 +120,11 @@ const GROUP_TOOL: ToolDefinition = {
           items: {
             type: "object",
             properties: {
-              name: { type: "string", description: "1 to 3 words, e.g. Content creation" },
-              emoji: { type: "string", description: "One emoji" },
-              ids: { type: "array", items: { type: "integer" } },
-              note: { type: "string", description: "Why these go in one session, at most 12 words, to him: 'script, shoot and post in one go'" },
+              ids: { type: "array", items: { type: "integer" }, description: "One task, or 2 to 3 steps of the same piece of work" },
+              name: { type: "string", description: "Only for 2 or more: the piece of work in 1 to 3 words, e.g. Grammar reel" },
+              note: { type: "string", description: "Only for 2 or more: why one sitting, at most 10 words, to him: 'script, shoot and post it in one go'" },
             },
-            required: ["name", "emoji", "ids"],
+            required: ["ids"],
           },
         },
       },
@@ -132,16 +133,22 @@ const GROUP_TOOL: ToolDefinition = {
   },
 };
 
-/** His unfinished tasks in themes he can do in one sitting: the model's reading, made safe; by theme if it cannot. */
+/**
+ * The order to plan his unfinished tasks in, and the few that are one piece of work: the model's reading, kept to
+ * the rules (week-plan-rules: settleGroups); every task on its own if it cannot be asked.
+ */
 async function groupTasks(tasks: Task[]): Promise<Group[]> {
   if (tasks.length === 0) return [];
   const projects = ((await requireDb().from("projects").select("id, name")).data ?? []) as { id: number; name: string }[];
   const area = (id: number | null | undefined) => projects.find((project) => project.id === id)?.name;
   try {
     const system = [
-      "You help Behruzbek, an English teacher and content creator, plan his week. Group his unfinished tasks into themes he can do in one sitting:",
-      "content creation (scripts, shooting, editing, posting reels, stories and posts on Instagram, Telegram, YouTube), IELTS study, teaching and course work, videos to watch, coding, errands.",
-      "Two to six groups, every task in exactly one group, the group that matters most first. One emoji each.",
+      "You help Behruzbek, an English teacher and content creator, plan his week. He will plan his unfinished tasks one by one.",
+      "Most tasks are separate pieces of work: each stays on its own.",
+      "Put tasks together only when they are steps of the same piece of work, done in one sitting: the script, the shoot and the upload of the same reel.",
+      "Never put tasks together because they share a theme (content creation, study, watching).",
+      "Different platforms are different work: Telegram posts, an Instagram reel and a YouTube video are three separate things. Each video to watch is on its own.",
+      "At most 3 tasks together. Every task exactly once. The one that matters most first.",
     ].join(" ");
     const user = tasks.map((task) => `#${task.id} ${task.title}${area(task.project_id) ? ` (${area(task.project_id)})` : ""}`).join("\n");
     const answer = await chat({ system, messages: [{ role: "user", content: user }], tools: [GROUP_TOOL], force: "groups" });
@@ -150,9 +157,9 @@ async function groupTasks(tasks: Task[]): Promise<Group[]> {
     const groups = settleGroups(proposed, tasks);
     if (groups.length) return groups;
   } catch (error) {
-    console.error("Week plan: grouping by the model failed, grouping by theme:", error);
+    console.error("Week plan: ordering by the model failed, one by one by priority:", error);
   }
-  return fallbackGroups(tasks, area);
+  return fallbackGroups(tasks);
 }
 
 /** Up to two free times for a group's whole session on the days left, where his routine puts that kind of work. */
@@ -196,7 +203,8 @@ const hours = (minutes: number) => (minutes % 60 === 0 ? `${minutes / 60} hour${
  * one quiet line under it, then a list, then the buttons. Telegram puts no space between plain lines in a rich
  * message, so no other line is stacked under the title: a run of plain lines (the step, the 12 weeks, the question,
  * a sentence explaining it, the chosen ones joined by dots) read as one dense block. Items are a list, never a
- * line joined by dots; no emoji but the group's own; Tony's line, if he said one, goes under the card as a quote.
+ * line joined by dots; no emoji (10 Dec 16:29: "I want everything to be clean and easy to understand"); Tony's
+ * line, if he said one, goes under the card as a quote.
  */
 export async function flowView(flow: Flow, now = new Date(), say?: string): Promise<FlowView> {
   const head = (title: string, caption: string) => [`#### ${title}`, `_${caption}_`];
@@ -224,7 +232,10 @@ export async function flowView(flow: Flow, now = new Date(), say?: string): Prom
     const count = groups.reduce((sum, group) => sum + group.ids.length, 0);
     const routines = flow.routines ?? [];
     const lines = head(count ? `${count} unfinished from last week` : "Nothing left from last week", "Plan the week · 2 of 4");
-    if (count) lines.push("", ...groups.map((group) => `- ${group.emoji} ${group.name} · ${group.ids.length}`));
+    // Each task by its own name; the few that are one piece of work, as that piece. A long list shows its first ten.
+    const shown = groups.slice(0, LEFT_SHOWN);
+    if (count) lines.push("", ...shown.map((group) => `- ${group.ids.length > 1 ? `${group.name} · ${group.ids.length} tasks` : group.name}`));
+    if (groups.length > shown.length) lines.push("", `_And ${groups.length - shown.length} more._`);
     const note = flow.routinesMoved
       ? "Missed routines moved to their next time."
       : routines.length
@@ -249,8 +260,10 @@ export async function flowView(flow: Flow, now = new Date(), say?: string): Prom
     const members = ((data ?? []) as Pick<Task, "id" | "title" | "status">[]).sort((x, y) => group.ids.indexOf(x.id) - group.ids.indexOf(y.id));
     const open = members.filter((task) => OPEN_STATUSES.includes(task.status));
     const why = group.note?.trim().replace(/[.!]$/, "");
-    const lines = head(`${group.emoji} ${group.name}`, [`Group ${index + 1} of ${groups.length}`, why ? `${why.charAt(0).toLowerCase()}${why.slice(1)}` : undefined].filter(Boolean).join(" · "));
-    lines.push("", ...members.map((task) => (OPEN_STATUSES.includes(task.status) ? `- ${task.title}` : `- ~~${task.title}~~`)));
+    // One task: its own name is the title. A few that are one piece of work: the piece, and its steps as a list.
+    const single = members.length === 1;
+    const lines = head(single ? members[0].title : group.name, [`${index + 1} of ${groups.length}`, !single && why ? `${why.charAt(0).toLowerCase()}${why.slice(1)}` : undefined].filter(Boolean).join(" · "));
+    if (!single) lines.push("", ...members.map((task) => (OPEN_STATUSES.includes(task.status) ? `- ${task.title}` : `- ~~${task.title}~~`)));
     const rows: Row[] = [];
     if (open.length === 0) {
       lines.push("", "All done already ✓");
@@ -271,29 +284,31 @@ export async function flowView(flow: Flow, now = new Date(), say?: string): Prom
         { text: "Skip", data: `wp:skip:${index}` },
       ]);
     }
+    // One at a time can be a long way: he can stop whenever, and what is left stays as it is.
+    if (index + 1 < groups.length) rows.push([{ text: "Finish", data: "wp:end" }]);
     lines.push(...quote);
     return { markdown: lines.join("\n"), rows };
   }
 
-  // Done: the week as set. The caption counts what follows: the priorities (numbered, as at step 1), then the sessions.
+  // Done: the week as set. The caption counts what follows: the priorities (numbered, as at step 1), then what got
+  // a time, by day. What was parked or left is counted, not listed: one at a time, those lists can be long.
   const groups = flow.groups ?? [];
   const chosen = await goalsOf(flow.week);
   const sessions = [...(flow.sessions ?? [])].sort((x, y) => x.at.localeCompare(y.at)).filter((session) => groups[session.group]);
   const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
-  const caption = [span(flow, now), chosen.length ? plural(chosen.length, "priority", "priorities") : undefined, sessions.length ? plural(sessions.length, "session") : undefined].filter(Boolean).join(" · ");
+  const caption = [span(flow, now), chosen.length ? plural(chosen.length, "priority", "priorities") : undefined, sessions.length ? `${sessions.length} planned` : undefined].filter(Boolean).join(" · ");
   const lines = head("✓ Your week is set", caption);
   if (chosen.length) lines.push("", ...chosen.map((goal, index) => `${index + 1}. ${goal.title}`));
   if (sessions.length) {
     lines.push("");
     for (const session of sessions) {
-      const group = groups[session.group];
       const at = new Date(session.at);
-      lines.push(`- **${weekday(at)} ${formatTime(at)}** · ${group.emoji} ${group.name}`);
+      lines.push(`- **${weekday(at)} ${formatTime(at)}** · ${groups[session.group].name}`);
     }
   }
-  const named = (indexes: number[] | undefined) => (indexes ?? []).map((index) => groups[index]).filter(Boolean).map((group) => `${group.emoji} ${group.name}`).join(", ");
-  const notes = [named(flow.someday) && `Someday: ${named(flow.someday)}`, named(flow.skipped) && `Not planned: ${named(flow.skipped)}`, flow.routinesMoved && "Missed routines moved on"].filter(Boolean);
-  if (notes.length) lines.push("", `_${notes.join(". ")}._`);
+  const tasksIn = (indexes: number[] | undefined) => (indexes ?? []).reduce((sum, index) => sum + (groups[index]?.ids.length ?? 0), 0);
+  const notes = [tasksIn(flow.someday) && `${tasksIn(flow.someday)} for someday`, tasksIn(flow.skipped) && `${tasksIn(flow.skipped)} not planned`, flow.routinesMoved && "missed routines moved on"].filter(Boolean) as string[];
+  if (notes.length) lines.push("", `_${notes.join(" · ").replace(/^./, (first) => first.toUpperCase())}._`);
   lines.push(...quote);
   return { markdown: lines.join("\n"), rows: [] };
 }
@@ -340,7 +355,7 @@ export async function flowAction(action: string, arg: string | undefined, now = 
     case "routines": {
       const { data } = await requireDb().from("tasks").select().in("id", flow.routines ?? []);
       for (const task of (data ?? []) as Task[]) if (OPEN_STATUSES.includes(task.status)) await finishTask(task, "skipped", now);
-      return save({ ...flow, routinesMoved: true }, "🔁 Routines moved to their next time");
+      return save({ ...flow, routinesMoved: true }, "Missed routines moved to their next time");
     }
     case "at":
     case "place": {
@@ -352,10 +367,11 @@ export async function flowAction(action: string, arg: string | undefined, now = 
       if (!at || Number.isNaN(at.getTime())) return { flow, toast: "Which day and time, sir?" };
       if (at.getTime() < now.getTime()) return { flow, toast: "That time has already passed, sir." };
       const group = flow.groups![index];
-      // One session: every task of the group at the same start, tagged as done together, so they ring once.
+      // Its time. Several (one piece of work): the same start, tagged as done together, so they ring once.
       const { data } = await requireDb().from("tasks").select().in("id", group.ids);
-      for (const task of ((data ?? []) as Task[]).filter((row) => OPEN_STATUSES.includes(row.status))) {
-        const tags = [...new Set([...(task.tags ?? []), TOGETHER_TAG])];
+      const open = ((data ?? []) as Task[]).filter((row) => OPEN_STATUSES.includes(row.status));
+      for (const task of open) {
+        const tags = open.length > 1 ? [...new Set([...(task.tags ?? []), TOGETHER_TAG])] : task.tags ?? [];
         await requireDb().from("tasks").update({ due_at: at.toISOString(), status: "todo", anytime: false, free_time: false, tags }).eq("id", task.id);
         await scheduleReminder(task.id, at);
       }
@@ -370,7 +386,7 @@ export async function flowAction(action: string, arg: string | undefined, now = 
         await requireDb().from("tasks").update({ due_at: null, status: "inbox", free_time: true }).eq("id", id).in("status", OPEN_STATUSES);
         await settleReminders(id);
       }
-      return save(advance({ ...flow, someday: [...(flow.someday ?? []), index] }), `🌙 ${group.name}: someday`);
+      return save(advance({ ...flow, someday: [...(flow.someday ?? []), index] }), `${group.name}: someday`);
     }
     case "skip": {
       if (flow.stage !== "group") return { flow, toast: "" };
@@ -392,9 +408,9 @@ export function flowPrompt(flow: Flow): string {
     flow.stage === "priorities"
       ? `Step 1, his priorities this week. Suggested: ${flow.suggestions.join("; ") || "none"}. What he names as a priority: week_goal add (week ${flow.week}). When he is done choosing: week_plan next.`
       : flow.stage === "left"
-        ? `Step 2, last week's unfinished, grouped: ${groups.map((group) => `${group.name} (${group.ids.length})`).join("; ") || "none"}. "Yes, let's plan": week_plan next. "Not now": week_plan end. Missed routines to their next time: week_plan routines.`
+        ? `Step 2, last week's unfinished, to plan one by one: ${groups.map((group) => (group.ids.length > 1 ? `${group.name} (${group.ids.length} tasks)` : group.name)).join("; ") || "none"}. "Yes, let's plan": week_plan next. "Not now": week_plan end. Missed routines to their next time: week_plan routines.`
         : flow.stage === "group"
-          ? `Step 3, planning the group "${groups[flow.group ?? 0]?.name}" (tasks ${groups[flow.group ?? 0]?.ids.map((id) => `#${id}`).join(", ")}) as one session. A day and time he gives: week_plan place with at (YYYY-MM-DDTHH:MM). "Skip", "later", "not this week": week_plan skip. "Someday", "park it": week_plan someday. A task he says is done: complete_task.`
+          ? `Step 3, planning ${(groups[flow.group ?? 0]?.ids.length ?? 0) > 1 ? `"${groups[flow.group ?? 0]?.name}" (tasks ${groups[flow.group ?? 0]?.ids.map((id) => `#${id}`).join(", ")}) as one sitting` : `"${groups[flow.group ?? 0]?.name}" (task #${groups[flow.group ?? 0]?.ids[0]})`}, ${(flow.group ?? 0) + 1} of ${groups.length}. A day and time he gives: week_plan place with at (YYYY-MM-DDTHH:MM). "Skip", "later", "not this week": week_plan skip. "Someday", "park it": week_plan someday. A task he says is done: complete_task.`
           : "The planning is finished.";
   return [
     "WEEK PLANNING is on: a card in the chat leads it step by step with buttons; he may answer in words instead (voice or typed).",

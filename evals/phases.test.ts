@@ -252,9 +252,9 @@ describe("10 Dec: the week card and a clean chat, through the bot", () => {
     expect(edit.payload.message_id).toBe(card);
     expect(JSON.stringify(edit.payload)).toContain("✓ Launch beginner and elementary course");
 
-    // Next: what's left, grouped by the model.
+    // Next: what's left, each on its own (16:29: "too much grouping").
     calls.length = 0;
-    state.script = [tools(["groups", { groups: [{ name: "Content creation", emoji: "📸", ids: [broll.id, posts.id], note: "script, shoot and post in one go" }, { name: "Teaching", emoji: "🎓", ids: [course.id] }] }])];
+    state.script = [tools(["groups", { groups: [{ ids: [course.id] }, { ids: [broll.id] }, { ids: [posts.id] }] }])];
     await bot.handleUpdate(tap(503, "wp:next", card));
     edit = calls.find((call) => call.method === "editMessageText")!;
     expect(edit.payload.message_id).toBe(card);
@@ -264,16 +264,17 @@ describe("10 Dec: the week card and a clean chat, through the bot", () => {
     // His words move it too: "yes, let's plan" is the next step; Tony's one line goes under the card.
     calls.length = 0;
     vi.setSystemTime(at("2026-12-10T05:21"));
-    state.script = [tools(["week_plan", { action: "next" }]), says("Content first, sir.")];
+    state.script = [tools(["week_plan", { action: "next" }]), says("The course first, sir.")];
     await bot.handleUpdate(text(504, "yes let's plan"));
     expect(sent()).toHaveLength(0);
     edit = calls.find((call) => call.method === "editMessageText")!;
     const drawn = JSON.stringify(edit.payload);
-    expect(drawn).toContain("#### 📸 Content creation");
-    expect(drawn).toContain("_Group 1 of 2 · script, shoot and post in one go_");
+    expect(drawn).toContain("#### Launch beginner and elementary course\\n\\n_1 of 3_");
     // Tony's line sits under the card as a quote.
-    expect(drawn).toContain("> Content first, sir.");
+    expect(drawn).toContain("> The course first, sir.");
     expect(drawn).toContain("wp:at:0:");
+    // He can stop whenever: what is left stays as it is.
+    expect(drawn).toContain('"callback_data":"wp:end"');
     expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 504)).toBe(true);
 
     // A reminder came in after the card: the card is posted again at the bottom, the old one removed.
@@ -285,8 +286,7 @@ describe("10 Dec: the week card and a clean chat, through the bot", () => {
     expect(sent()).toHaveLength(1);
     expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === card)).toBe(true);
     expect(cardOf()).toBe(nextId);
-    expect(JSON.stringify(sent()[0].payload)).toContain("#### 🎓 Teaching");
-    expect(JSON.stringify(sent()[0].payload)).toContain("_Group 2 of 2_");
+    expect(JSON.stringify(sent()[0].payload)).toContain("#### Shoot this kind of b-roll\\n\\n_2 of 3_");
   });
 });
 
@@ -312,7 +312,7 @@ describe("Phase P: the weekly planner", () => {
     expect(await addWeekGoal({ title: "Six", week: "2026-11-23" })).toMatchObject({ ok: false });
   });
 
-  it("10 Dec 05:19, his picture: priorities, then last week's unfinished by theme, then each theme as one session, then the week", async () => {
+  it("10 Dec 05:19 and 16:29, his picture: priorities, then last week's unfinished one at a time (only one piece of work together), then the week", async () => {
     const ielts = task({ title: "IELTS line graph study", due_at: "2026-12-08T07:00" });
     const course = task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00", priority: 2 });
     const broll = task({ title: "Shoot this kind of b-roll", due_at: "2026-12-07T19:30" });
@@ -346,13 +346,15 @@ describe("Phase P: the weekly planner", () => {
     // under the title (Telegram puts no space between plain lines), and nothing is joined by dots.
     expect(view.markdown.split("\n").filter(Boolean)).toEqual(["#### What matters most this week?", "_Plan the week · 1 of 4 · Thu 10 – Sun 13 Dec_", "1. Launch beginner and elementary course"]);
 
-    // 2. What's left, grouped by meaning: the Instagram and Telegram work is one theme. The routine is apart.
+    // 2. What's left, one by one: only the reel's two steps are one piece of work. Even if the model reached for a
+    // theme, the Telegram posts would stay apart from the Instagram reel. The routine is apart.
     state.script = [
       tools(["groups", { groups: [
-        { name: "Content creation", emoji: "📸", ids: [posts.id, broll.id, reel.id], note: "script, shoot and post in one go" },
-        { name: "Teaching", emoji: "🎓", ids: [course.id] },
-        { name: "IELTS", emoji: "📚", ids: [ielts.id] },
-        { name: "Watch list", emoji: "🎧", ids: [watch.id] },
+        { ids: [course.id] },
+        { name: "Instagram reel", ids: [broll.id, reel.id], note: "shoot it, then post it" },
+        { ids: [posts.id] },
+        { ids: [ielts.id] },
+        { ids: [watch.id] },
       ] }]),
     ];
     await flowAction("next", undefined, now);
@@ -361,46 +363,55 @@ describe("Phase P: the weekly planner", () => {
     expect(flow.routines).toEqual([stretch.id]);
     view = await flowView(flow, now);
     expect(view.markdown).toContain("#### 6 unfinished from last week");
-    expect(view.markdown).toContain("- 📸 Content creation · 3");
+    expect(view.markdown).toContain("- Launch beginner and elementary course\n- Instagram reel · 2 tasks\n- Write Telegram posts like Freya's Talking");
     expect(view.markdown).toContain("_1 missed routine comes round anyway._");
+    // No emoji anywhere on the card (16:29: "I want everything to be clean and easy to understand").
+    expect(view.markdown).not.toMatch(/\p{Extended_Pictographic}/u);
     expect(view.rows[0]).toEqual([{ text: "Plan them together →", data: "wp:plan", style: "primary" }]);
     await flowAction("routines", undefined, now);
     expect(localDateOf(byTitle("Daily stretching").due_at)).toBe("2026-12-10");
 
-    // 3. One theme at a time, as one session; the three content tasks at one start time, ringing once.
+    // 3. One at a time. A task on its own: its name is the title, a time for it alone.
     await flowAction("plan", undefined, now);
     flow = (await loadFlow(now))!;
     view = await flowView(flow, now);
-    expect(view.markdown).toContain("#### 📸 Content creation\n_Group 1 of 4 · script, shoot and post in one go_");
-    expect(view.markdown).toContain("- Shoot this kind of b-roll");
-    expect(view.markdown).toMatch(/One session: \*\*.+\*\*, about \d/);
+    expect(view.markdown).toMatch(/^#### Launch beginner and elementary course\n_1 of 5_\n\n\*\*.+\*\*, about .+\?$/);
     expect(view.rows[0][0].style).toBe("primary");
-    const slot = view.rows[0][0].data;
+    expect(view.rows.at(-1)).toEqual([{ text: "Finish", data: "wp:end" }]);
+    let slot = view.rows[0][0].data;
     expect(slot).toMatch(/^wp:at:0:\d+$/);
     await flowAction("at", slot.slice("wp:at:".length), now);
-    const content = [posts, broll, reel].map((row) => byTitle(String(row.title)));
+    expect(byTitle("Launch beginner and elementary course").tags ?? []).not.toContain("together");
+
+    // The reel's two steps: one sitting, one start time, ringing once.
+    view = await flowView((await loadFlow(now))!, now);
+    expect(view.markdown).toContain("#### Instagram reel\n_2 of 5 · shoot it, then post it_\n\n- Shoot this kind of b-roll\n- Upload reel to Instagram and 3 stories");
+    expect(view.markdown).toMatch(/One session: \*\*.+\*\*, about \d/);
+    slot = view.rows[0][0].data;
+    await flowAction("at", slot.slice("wp:at:".length), now);
+    const content = [broll, reel].map((row) => byTitle(String(row.title)));
     expect(new Set(content.map((row) => row.due_at)).size).toBe(1);
     expect(content.every((row) => (row.tags as string[]).includes("together"))).toBe(true);
-    expect(state.db.rows("reminders").filter((row) => content.some((task) => task.id === row.task_id) && row.state === "scheduled")).toHaveLength(3);
+    expect(state.db.rows("reminders").filter((row) => content.some((task) => task.id === row.task_id) && row.state === "scheduled")).toHaveLength(2);
 
-    // Teaching is skipped, IELTS goes to someday by his words (the tool), the watch list is parked.
-    await flowAction("skip", "1", now);
+    // The Telegram posts are skipped, IELTS goes to someday by his words (the tool), the video is parked.
+    await flowAction("skip", "2", now);
     await flowAction("someday", undefined, now);
     expect(byTitle("IELTS line graph study").free_time).toBe(true);
-    await flowAction("someday", "3", now);
+    await flowAction("someday", "4", now);
 
-    // 4. The week as set.
+    // 4. The week as set: what got a time by day; what was parked or left, counted.
     flow = (await loadFlow(now))!;
     expect(flow.stage).toBe("done");
     view = await flowView(flow, now);
-    expect(view.markdown).toContain("#### ✓ Your week is set\n_Thu 10 – Sun 13 Dec · 1 priority · 1 session_");
+    expect(view.markdown).toContain("#### ✓ Your week is set\n_Thu 10 – Sun 13 Dec · 1 priority · 2 planned_");
     expect(view.markdown).toContain("1. Launch beginner and elementary course");
-    expect(view.markdown).toMatch(/- \*\*\w{3} \d{2}:\d{2}\*\* · 📸 Content creation/);
-    expect(view.markdown).toContain("_Someday: 📚 IELTS, 🎧 Watch list. Not planned: 🎓 Teaching. Missed routines moved on._");
+    expect(view.markdown).toMatch(/- \*\*\w{3} \d{2}:\d{2}\*\* · Launch beginner and elementary course\n- \*\*\w{3} \d{2}:\d{2}\*\* · Instagram reel/);
+    expect(view.markdown).toContain("_2 for someday · 1 not planned · missed routines moved on._");
     expect(view.rows).toEqual([]);
   });
 
-  it("while the planning is open Tony sees its step and how words move it; without the model the themes come from the titles", async () => {
+  it("while the planning is open Tony sees its step and how words move it; without the model every task is on its own", async () => {
     task({ title: "Shoot this kind of b-roll", due_at: "2026-12-07T19:30" });
     task({ title: "Write Telegram posts like Freya's Talking", due_at: "2026-12-04T20:00" });
     task({ title: "IELTS line graph study", due_at: "2026-12-08T07:00" });
@@ -409,12 +420,16 @@ describe("Phase P: the weekly planner", () => {
     const prompt = (await weekTalkForPrompt(at("2026-12-10T05:20")))!;
     expect(prompt).toContain("WEEK PLANNING is on");
     expect(prompt).toContain("Step 1, his priorities this week.");
-    // The model is down: the grouping falls back to themes from the titles.
+    // The model is down: one at a time, the oldest first (they matter alike).
     const { flowAction, loadFlow } = await import("../src/lib/week-plan");
     state.script = ["FAIL"];
     await flowAction("next", undefined, at("2026-12-10T05:21"));
     const groups = (await loadFlow(at("2026-12-10T05:21")))!.groups!;
-    expect(groups.map((group) => [group.name, group.ids.length])).toEqual([["Content creation", 2], ["IELTS", 1]]);
+    expect(groups.map((group) => [group.name, group.ids.length])).toEqual([
+      ["Write Telegram posts like Freya's Talking", 1],
+      ["Shoot this kind of b-roll", 1],
+      ["IELTS line graph study", 1],
+    ]);
   });
 
   it("on a Sunday an outcome with no week named is for the week ahead", async () => {
@@ -779,7 +794,7 @@ describe("e) Safety and monitoring", () => {
     await runTick(bot as never, 42, new Date());
     expect(sent).toHaveLength(1);
     // 10 Dec: one line per task, no quoted notes, no numbered grid of buttons.
-    expect(sent[0]).toBe("🔔 <b>2 tasks</b>\n• 10:00 · Call the bank\n• 10:10 · Post stories");
+    expect(sent[0]).toBe("<b>2 tasks</b>\n• 10:00 · Call the bank\n• 10:10 · Post stories");
   });
   it("22 Nov 13:00: two reminders together still bring what is kept with each (the stories format: its photo and video)", async () => {
     const stories = task({ title: "Post stories in this format", due_at: "2026-11-22T13:00" });
@@ -793,7 +808,7 @@ describe("e) Safety and monitoring", () => {
     vi.setSystemTime(at("2026-11-22T13:00"));
     await runTick({ api } as never, 42, new Date());
     expect(calls.map(([name]) => name)).toEqual(["sendMessage", "sendMediaGroup"]);
-    expect(String(calls[0][1][1])).toBe("🔔 <b>13:00 · 2 tasks</b>\n• Post stories in this format 📎\n• Plan new chatbot agent features");
+    expect(String(calls[0][1][1])).toBe("<b>2 tasks · 13:00</b>\n• Post stories in this format\n• Plan new chatbot agent features");
     // Two buttons a task: ✓ (its name) and Later.
     const rows = (calls[0][1][2] as { reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] } }).reply_markup.inline_keyboard;
     expect(rows.map((row) => row.map((button) => button.text))).toEqual([["✓ Post stories in this form…", "Later"], ["✓ Plan new chatbot agent fe…", "Later"]]);
@@ -809,7 +824,7 @@ describe("e) Safety and monitoring", () => {
     const bot = { api: new Proxy({}, { get: (_target, name) => async (_chat: number, text?: unknown) => (String(name).startsWith("send") && sent.push(String(text)), { message_id: 970 + sent.length }) }) };
     vi.setSystemTime(at("2026-11-23T09:00"));
     await runTick(bot as never, 42, new Date());
-    expect(sent[0]).toBe("🔔 <b>IELTS: Writing Task 2 (learn) + Speaking Part 3</b> · 09:00\n<blockquote expandable>Writing, 2 h: question analysis + 9.0 model\nW1 23–29 Nov: Opinion (Journal T2 p13–17)</blockquote>");
+    expect(sent[0]).toBe("<b>IELTS: Writing Task 2 (learn) + Speaking Part 3</b>\n<i>Now · 09:00</i>\n<blockquote expandable>Writing, 2 h: question analysis + 9.0 model\nW1 23–29 Nov: Opinion (Journal T2 p13–17)</blockquote>");
   });
   it("one task with two reminders written at once (task 52, 17:45): it goes out once, the copy is cancelled", async () => {
     const workout = task({ title: "Add my workout days to Tony", due_at: "2026-11-22T17:45" });
@@ -1047,7 +1062,7 @@ describe("Phase N: calm reminders", () => {
     expect(sent()).toHaveLength(1);
     await tickAt("2026-11-25T15:00", calls);
     expect(sent()).toHaveLength(2);
-    expect(String(sent()[1].args[1])).toContain("still open since 14:00");
+    expect(String(sent()[1].args[1])).toContain("<i>Still open since 14:00</i>");
     // The first reminder leaves the chat: one message for the task.
     expect(calls.filter((entry) => entry.name === "deleteMessage").map((entry) => entry.args[1])).toContain(701);
     for (const later of ["2026-11-25T15:15", "2026-11-25T16:00", "2026-11-25T17:00", "2026-11-25T18:15"]) await tickAt(later, calls);
@@ -1390,7 +1405,7 @@ describe("Phase H: habits, tags and the Plan board", () => {
     const { bot, sent } = recorder();
     vi.setSystemTime(at("2026-11-22T21:00"));
     await runTick(bot, 42, new Date());
-    expect(sent[0].text).toBe("🔔 <b>Reading</b> · 21:00\n<i>🔥 3 days in a row: keep it going</i>");
+    expect(sent[0].text).toBe("<b>Reading</b>\n<i>Now · 21:00</i>\n<i>🔥 3 days in a row: keep it going</i>");
     vi.setSystemTime(at("2026-11-22T21:40"));
     const outcome = await runAction("done", Number(reading.id), undefined, new Date());
     expect(outcome.text).toBe("✓ Done, sir. 🔥 4 days in a row, your best yet. <b>Reading</b> comes round again <b>tomorrow 21:00</b>.");
@@ -1511,7 +1526,7 @@ describe("16:05 'why still on chat': what has had its time leaves the chat", () 
     const { bot, sent } = recorder();
     vi.setSystemTime(at("2026-11-22T14:45"));
     await runTick(bot, 42, new Date());
-    expect(sent[0].text).toBe("🔔 <b>Update fitness app</b> · 14:45\n<i>All 3 parts are done, sir: tap Done to tick it off.</i>");
+    expect(sent[0].text).toBe("<b>Update fitness app</b>\n<i>Now · 14:45</i>\n<i>All 3 parts are done, sir: tap Done to tick it off.</i>");
   });
 
   it("13:00 the example album sent with 'Post stories in this format' goes with the task when it is moved", async () => {
@@ -1637,18 +1652,18 @@ describe("22 Nov evening: an early reminder says it is early, 'all' means all, b
     vi.setSystemTime(at("2026-11-22T15:50"));
     await runTick(bot, 42, new Date());
     // Not "Sir, a reminder: Call barber." twice, ten minutes apart.
-    expect(sent[0].text).toBe("Sir, a heads-up: <b>Call barber</b> is at <b>16:00</b>, in 10 minutes.");
+    expect(sent[0].text).toBe("<b>Call barber</b>\n<i>In 10 minutes · 16:00</i>");
     state.db.rows("settings")[0].last_tick_at = at("2026-11-22T15:59").toISOString();
     vi.setSystemTime(at("2026-11-22T16:00"));
     await runTick(bot, 42, new Date());
-    expect(sent[1].text).toBe("🔔 <b>Call barber</b> · 16:00");
+    expect(sent[1].text).toBe("<b>Call barber</b>\n<i>Now · 16:00</i>");
     expect(deleted).toEqual([sent[0].id]);
   });
 
   it("a heads-up the day before names the day", async () => {
     const { headsUpReminder } = await import("../src/lib/reminder-messages");
     const lesson = task({ title: "Teach the elementary group", due_at: "2026-11-24T10:00" });
-    expect(headsUpReminder(lesson as never, at("2026-11-23T20:00")).text).toBe("Sir, a heads-up: <b>Teach the elementary group</b> is tomorrow at <b>10:00</b>.");
+    expect(headsUpReminder(lesson as never, at("2026-11-23T20:00")).text).toBe("<b>Teach the elementary group</b>\n<i>Tomorrow · 10:00</i>");
   });
 
   it("18:52 'Schedule all the tasks for tomorrow.': every waiting task is placed where there is time; never 'Only 5 tasks fit in a day'", async () => {
@@ -1828,7 +1843,7 @@ describe("Phase J: no time for small things, urgent is chased, today is today", 
     const room = task({ title: "Clean my room", due_at: "2026-11-23T20:00", anytime: true });
     const { dueReminder } = await import("../src/lib/reminder-messages");
     const message = dueReminder(room as never);
-    expect(message.text).toBe("📋 <b>Clean my room</b> · still on today's list");
+    expect(message.text).toBe("<b>Clean my room</b>\n<i>Still on today's list</i>");
     // Two buttons (10 Dec): Done, and Later, which opens 15 min / 1 hour / Tomorrow in place.
     expect(message.keyboard.inline_keyboard.flat().map((button) => button.text)).toEqual(["✓ Done", "Later"]);
   });

@@ -240,8 +240,8 @@ export async function runTick(
     const together = [lead, ...mergeable(lead, ((soon.data ?? []) as (Reminder & { task: Task | null })[]).filter(plainFirst).filter((other) => other.id !== lead.id))];
     if (together.length >= 2) {
       // Each with what it holds, folded (the IELTS kickoff's checklist at 20:15).
-      // What is kept with each, named in its line, so a file below is known for what it is (23 Nov: the IELTS
-      // plan came as a bare PDF under the reminders).
+      // What is kept with each comes after the message, under its task's name, so a file below is known for what
+      // it is (23 Nov: the IELTS plan came as a bare PDF under the reminders).
       const filesOf = new Map<number, Awaited<ReturnType<typeof mediaListForTask>>>();
       // Documents stay behind: a plan he gave Tony to read is not sent back with every reminder (24 Nov:
       // "no need to send me the PDF file", on the daily stretching). Photos and videos he works from still come.
@@ -254,8 +254,7 @@ export async function runTick(
         const task = reminder.task!;
         const link = openButton(task.notes);
         const name = link ? `<a href="${esc(link.url)}">${esc(task.title)}</a>` : esc(task.title);
-        const files = (filesOf.get(task.id) ?? []).length ? " 📎" : "";
-        return `• ${times.size > 1 ? `${formatTime(new Date(task.due_at ?? reminder.fire_at))} · ` : ""}${name}${files}`;
+        return `• ${times.size > 1 ? `${formatTime(new Date(task.due_at ?? reminder.fire_at))} · ` : ""}${name}`;
       });
       const keyboard = new InlineKeyboard();
       together.forEach((reminder, index) => {
@@ -263,7 +262,8 @@ export async function runTick(
         const title = reminder.task!.title;
         keyboard.text(`✓ ${title.length > 26 ? `${title.slice(0, 25).trimEnd()}…` : title}`, `fu:done:${reminder.task!.id}`).text("Later", `fu:menu:${reminder.task!.id}`);
       });
-      const text = `🔔 ${b(times.size === 1 ? `${[...times][0]} · ${together.length} tasks` : `${together.length} tasks`)}\n${lines.join("\n")}`;
+      // The same shape as one task's reminder, without emoji (16:29): the bold line, then the tasks.
+      const text = `${b(times.size === 1 ? `${together.length} tasks · ${[...times][0]}` : `${together.length} tasks`)}\n${lines.join("\n")}`;
       const messageId = await sendHtml(bot, chatId, text, { keyboard }).catch(() => undefined);
       if (messageId !== undefined) {
         for (const reminder of together) {

@@ -73,10 +73,10 @@ export async function mainPriorityNudge(now: Date): Promise<{ text: string; rows
   const notToday = { text: "Not today", data: task.repeat_rule ? data("skip", task.id) : data("tomorrow", task.id) };
   const rows: Row[] =
     step.kind === "check"
-      ? [[{ text: "✓ Done", data: data("done", task.id) }, { text: "⏳ 30 more min", data: data("snooze", task.id, 30) }], [notToday]]
+      ? [[{ text: "✓ Done", data: data("done", task.id) }, { text: "30 more min", data: data("snooze", task.id, 30) }], [notToday]]
       : [
-          [{ text: "▶️ Starting now", data: data("start", task.id) }, { text: "✓ Done", data: data("done", task.id) }],
-          [{ text: "⏰ In 1 hour", data: data("snooze", task.id, 60) }, notToday],
+          [{ text: "Starting now", data: data("start", task.id) }, { text: "✓ Done", data: data("done", task.id) }],
+          [{ text: "In 1 hour", data: data("snooze", task.id, 60) }, notToday],
         ];
   return { text: chaseText(step, task.title, due, now, timed ? formatTime(due) : undefined), rows, taskId: task.id, step };
 }

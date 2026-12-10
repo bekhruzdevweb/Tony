@@ -2,7 +2,7 @@
  * 10 Dec, planning the week together: the pure rules behind the card.
  */
 import { describe, expect, it } from "vitest";
-import { buttonLabel, fallbackGroups, sessionMinutes, settleGroups, suggestPriorities, themeOf } from "../src/lib/week-plan-rules";
+import { buttonLabel, fallbackGroups, platformOf, sessionMinutes, settleGroups, suggestPriorities } from "../src/lib/week-plan-rules";
 
 const task = (id: number, title: string, extra: Record<string, unknown> = {}) => ({ id, title, priority: 4, due_at: `2026-12-0${(id % 9) + 1}T10:00:00Z`, ...extra });
 
@@ -23,35 +23,61 @@ describe("the priorities Tony suggests", () => {
   });
 });
 
-describe("themes", () => {
-  it("Instagram, Telegram and YouTube work is content creation; IELTS is its own; watching is the watch list", () => {
-    expect(themeOf("Write Telegram posts like Freya's Talking").name).toBe("Content creation");
-    expect(themeOf("Upload reel to Instagram and 3 stories").name).toBe("Content creation");
-    expect(themeOf("Shoot this kind of b-roll").name).toBe("Content creation");
-    expect(themeOf("IELTS line graph study").name).toBe("IELTS");
-    expect(themeOf("Watch: Instagram Masterclass (Brock Johnson)").name).toBe("Watch list");
-    expect(themeOf("Buy a zippered shirt").name).toBe("Errands");
+describe("one at a time (10 Dec 16:29: \"too much grouping\")", () => {
+  it("knows the platform a task is for", () => {
+    expect(platformOf("Write Telegram posts like Freya's Talking")).toBe("telegram");
+    expect(platformOf("Upload reel to Instagram and 3 stories")).toBe("instagram");
+    expect(platformOf("Post a video on YouTube")).toBe("youtube");
+    expect(platformOf("Shoot this kind of b-roll")).toBeUndefined();
   });
 
-  it("without the model, tasks group by theme, largest first", () => {
-    const groups = fallbackGroups([task(1, "Shoot this kind of b-roll"), task(2, "Post a video on YouTube"), task(3, "IELTS line graph study"), task(4, "Update about me post on Instagram")]);
+  it("without the model, every task is on its own, the one that matters most first", () => {
+    const groups = fallbackGroups([task(1, "Shoot this kind of b-roll"), task(2, "Post a video on YouTube", { priority: 1 }), task(3, "IELTS line graph study")]);
     expect(groups.map((group) => [group.name, group.ids])).toEqual([
-      ["Content creation", [1, 2, 4]],
-      ["IELTS", [3]],
+      ["Post a video on YouTube", [2]],
+      ["Shoot this kind of b-roll", [1]],
+      ["IELTS line graph study", [3]],
     ]);
   });
 
-  it("the model's groups are made safe: unknown and repeated ids go, a task it forgot is placed by theme", () => {
+  it("the model's sitting is kept to the rules: platforms apart, a video to watch alone, three at most", () => {
+    // His case (the card at 16:25): Telegram posts are not part of the Instagram reel, YouTube is its own, and a
+    // task naming no platform is not guessed into one of three.
+    const tasks = [
+      task(1, "Write Telegram posts like Freya's Talking"),
+      task(2, "Shoot this kind of b-roll"),
+      task(3, "Upload reel to Instagram and 3 stories"),
+      task(4, "Post a video on YouTube"),
+      task(5, "Watch: Instagram Masterclass (Brock Johnson)"),
+    ];
+    const groups = settleGroups([{ name: "Content creation", ids: [1, 2, 3, 4, 5, 99, 1] }], tasks);
+    expect(groups.map((group) => [group.name, group.ids])).toEqual([
+      ["Write Telegram posts like Freya's Talking", [1]],
+      ["Shoot this kind of b-roll", [2]],
+      ["Upload reel to Instagram and 3 stories", [3]],
+      ["Post a video on YouTube", [4]],
+      ["Watch: Instagram Masterclass (Brock Johnson)", [5]],
+    ]);
+    // The steps of one reel stay together, with what made them one sitting.
+    const reel = settleGroups([{ name: "Instagram reel", ids: [2, 3], note: "shoot it, then post it" }], tasks.slice(1, 3));
+    expect(reel).toEqual([{ name: "Instagram reel", ids: [2, 3], minutes: expect.any(Number), note: "shoot it, then post it" }]);
+    const four = [1, 2, 3, 4].map((id) => task(id, `Film part ${id} of the grammar reel`));
+    expect(settleGroups([{ name: "Grammar reel", ids: [1, 2, 3, 4] }], four).map((group) => group.ids)).toEqual([[1, 2, 3], [4]]);
+  });
+
+  it("a task the model left out comes on its own at the end; a sitting of one is named by its task", () => {
     const tasks = [task(1, "Shoot this kind of b-roll"), task(2, "Post a video on YouTube"), task(3, "IELTS line graph study")];
-    const groups = settleGroups([{ name: "Content creation", emoji: "📸", ids: [1, 99, 1] }, { name: "", ids: [] }], tasks);
+    const groups = settleGroups([{ name: "Reel", ids: [1] }, { name: "", ids: [] }], tasks);
     expect(groups.map((group) => [group.name, group.ids])).toEqual([
-      ["Content creation", [1, 2]],
-      ["IELTS", [3]],
+      ["Shoot this kind of b-roll", [1]],
+      ["Post a video on YouTube", [2]],
+      ["IELTS line graph study", [3]],
     ]);
   });
 
-  it("a session is its tasks' lengths together, between 45 minutes and 3 hours", () => {
-    expect(sessionMinutes([{ title: "Buy milk" }])).toBe(45);
+  it("a task takes its own length; a sitting its tasks' together, between 45 minutes and 3 hours", () => {
+    expect(sessionMinutes([{ title: "Buy milk", duration_minutes: 15 }])).toBe(15);
+    expect(sessionMinutes([{ title: "Buy milk", duration_minutes: 10 }, { title: "Buy bread", duration_minutes: 10 }])).toBe(45);
     expect(sessionMinutes([{ title: "Shoot b-roll" }, { title: "Post a video on YouTube" }, { title: "Write a script" }])).toBe(180);
   });
 

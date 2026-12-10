@@ -1,5 +1,5 @@
 import { InlineKeyboard } from "grammy";
-import { b, esc, expandable } from "./html";
+import { b, esc, expandable, i } from "./html";
 import type { Task } from "./tasks";
 import { formatDue, formatTime, laterThisEvening, localDate } from "./time";
 
@@ -38,7 +38,14 @@ export const rescheduleKeyboard = (task: Pick<Task, "id" | "repeat_rule">) => {
  * two buttons, like done and schedule or skip"): the thing to do, and "Later", which opens the choices in place.
  */
 const twoButtons = (task: Pick<Task, "id" | "persistent">) =>
-  new InlineKeyboard().text(task.persistent ? "▶️ Start now" : "✓ Done", data(task.persistent ? "start" : "done", task.id)).text("Later", data("resched", task.id));
+  new InlineKeyboard().text(task.persistent ? "Start now" : "✓ Done", data(task.persistent ? "start" : "done", task.id)).text("Later", data("resched", task.id));
+
+/**
+ * A reminder's words: the task in bold, and under it one quiet line saying when (10 Dec 16:29: "can we use
+ * another thing instead of this emoji in the tasks … I want everything to be clean and easy to understand").
+ * No emoji in front: the bold name is what the eye finds, the line under it says why now.
+ */
+export const taskLines = (title: string, status: string) => `${b(title)}\n${i(status.charAt(0).toUpperCase() + status.slice(1))}`;
 
 /**
  * What a task holds, for its reminder: its notes without links (the link is a button) and without the
@@ -61,9 +68,9 @@ const timeOf = (task: Task) => (task.due_at && !task.anytime ? formatTime(new Da
 /** A plain, one-time reminder at the due time: one line and two buttons. Texts here are Telegram HTML. */
 export function dueReminder(task: Task): { text: string; keyboard: InlineKeyboard } {
   // An anytime task (Phase J): the one quiet check of its day, with no time named.
-  if (task.anytime) return { text: `📋 ${b(task.title)} · still on today's list`, keyboard: twoButtons(task) };
+  if (task.anytime) return { text: taskLines(task.title, "Still on today's list"), keyboard: twoButtons(task) };
   const at = timeOf(task);
-  return { text: `🔔 ${b(task.title)}${at ? ` · ${at}` : ""}`, keyboard: twoButtons(task) };
+  return { text: taskLines(task.title, at ? `Now · ${at}` : "Now"), keyboard: twoButtons(task) };
 }
 
 /**
@@ -73,7 +80,7 @@ export function dueReminder(task: Task): { text: string; keyboard: InlineKeyboar
 export function calmReminder(task: Task, attempt: number): { text: string; keyboard: InlineKeyboard } {
   const keyboard = twoButtons(task);
   const at = timeOf(task);
-  if (attempt > 0) return { text: `⏳ ${b(task.title)} · still open${at ? ` since ${at}` : ""}`, keyboard };
+  if (attempt > 0) return { text: taskLines(task.title, `Still open${at ? ` since ${at}` : ""}`), keyboard };
   return { text: dueReminder(task).text, keyboard };
 }
 
@@ -85,10 +92,10 @@ export function calmReminder(task: Task, attempt: number): { text: string; keybo
 export function headsUpReminder(task: Task, firedAt: Date, now = firedAt): { text: string; keyboard: InlineKeyboard } {
   const due = new Date(task.due_at!);
   const minutes = Math.max(1, Math.round((due.getTime() - firedAt.getTime()) / 60_000));
-  const ahead = minutes < 90 ? `in ${minutes} ${minutes === 1 ? "minute" : "minutes"}` : minutes < 12 * 60 ? `in ${Math.round(minutes / 60)} hours` : "";
-  const when = localDate(due) === localDate(now) ? `at ${b(formatTime(due))}` : `${esc(formatDue(due, now).replace(/ \d{2}:\d{2}$/, ""))} at ${b(formatTime(due))}`;
+  const ahead = minutes < 90 ? `In ${minutes} ${minutes === 1 ? "minute" : "minutes"}` : minutes < 12 * 60 ? `In ${Math.round(minutes / 60)} hours` : "";
+  const day = localDate(due) === localDate(now) ? "" : `${formatDue(due, now).replace(/ \d{2}:\d{2}$/, "")} · `;
   return {
-    text: `Sir, a heads-up: ${b(task.title)} is ${when}${ahead ? `, ${ahead}` : ""}.`,
+    text: taskLines(task.title, `${ahead ? `${ahead} · ` : ""}${day}${formatTime(due)}`),
     keyboard: new InlineKeyboard().text("✓ Done", data("done", task.id)).text("Later", data("resched", task.id)),
   };
 }
@@ -130,13 +137,16 @@ export function persistentReminder(
     if (later) keyboard.row().text(`Move to ${formatTime(later)}`, data("move", task.id, Math.round(later.getTime() / 60_000)));
   }
 
-  const text =
+  const at = timeOf(task);
+  const text = taskLines(
+    task.title,
     attempt === 0
-      ? `🔔 Sir, it's time: ${b(task.title)}.`
+      ? at ? `Now · ${at}` : "Now"
       : attempt === 1
-        ? `A gentle reminder, sir. ${b(task.title)} is still waiting.`
+        ? `Still waiting${at ? ` since ${at}` : ""}`
         : attempt === 2
-          ? `Sir, shall I move ${b(task.title)} to later today?`
-          : `Still nothing logged for ${b(task.title)}, sir. I'll check again at ${b(formatTime(nextAt))}.`;
+          ? "Shall I move it to later today?"
+          : `Still open. I'll check again at ${formatTime(nextAt)}.`,
+  );
   return { text, keyboard };
 }

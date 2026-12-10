@@ -25,12 +25,12 @@ export async function loadProjects(): Promise<Project[]> {
 }
 
 /**
- * One task as a line: <code>18:00</code>  Workout 🔔 · <i>Health</i>
+ * One task as a line: <code>18:00</code>  Workout · <i>Health</i>
  * `stamp` is what goes in the time column (a time, or "Wed 21:30" for an overdue task).
  */
 export function taskLine(task: Task, projects: Project[], stamp: string): string {
   const project = projects.find((p) => p.id === task.project_id);
-  return [code(stamp), " ", esc(task.title), task.persistent ? " 🔔" : "", project ? ` · ${i(project.name)}` : ""].join("");
+  return [code(stamp), " ", esc(task.title), project ? ` · ${i(project.name)}` : ""].join("");
 }
 
 export type DayView = {
