@@ -1640,11 +1640,11 @@ export function getBot(): Bot | undefined {
       }
       if (choices && ctx.chat) {
         // During the week talk the question goes into its card, like every other turn of the talk.
-        const liveCard = (await liveTalk().catch(() => undefined))?.card;
-        if (liveCard !== undefined) {
+        const talking = await liveTalk().catch(() => undefined);
+        if (talking) {
           const lines = choices.question.trim().split("\n");
           const asked = lines.pop()!.replace(/\*\*/g, "").trim();
-          await drawTalkCard(ctx.chat.id, { say: lines.join("\n").trim() || undefined, question: asked }, choices.options, liveCard);
+          await drawTalkCard(ctx.chat.id, { say: lines.join("\n").trim() || undefined, question: asked }, choices.options, talking.card);
           return { reply, confirmed: false, completed: false };
         }
         // A question with guessable answers arrives as buttons, plus a way to say something else.
@@ -1677,7 +1677,8 @@ export function getBot(): Bot | undefined {
       // still its own message.
       const live = ctx.chat && !thought.talk ? await liveTalk().catch(() => undefined) : undefined;
       const plainTurn = !thought.slot && !thought.proposal && !thought.areaAsk && !clash && !thought.libraryChoices?.length && !thought.showRules && !(offerIds?.length) && !thought.sendItems?.length && !thought.askComplete && !options.link;
-      if (live?.card && plainTurn && ctx.chat) {
+      // A talk begun before the card existed gets its card now.
+      if (live && plainTurn && ctx.chat) {
         await drawTalkCard(ctx.chat.id, { say: thought.replyBody ?? reply, question: thought.question?.text }, thought.question?.options ?? [], live.card);
         return { reply, confirmed, completed: tools.includes("complete_task") };
       }
