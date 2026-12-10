@@ -61,6 +61,7 @@ const local = (iso: unknown) => (typeof iso === "string" ? new Date(new Date(iso
 const task = (row: Record<string, unknown>) => state.db.insert("tasks", { status: row.due_at ? "todo" : "inbox", ...row, due_at: row.due_at ? at(String(row.due_at)).toISOString() : null });
 const tasks = () => state.db.rows("tasks") as Record<string, unknown>[];
 const byTitle = (title: string) => tasks().find((row) => row.title === title)!;
+const localDateOf = (iso: unknown) => (typeof iso === "string" ? new Date(new Date(iso).getTime() + 5 * 3_600_000).toISOString().slice(0, 10) : null);
 const said = (role: "user" | "tony", text: string, when: string) => state.db.insert("messages", { role, text, channel: "telegram", created_at: at(when).toISOString() });
 const replies = (handled: Awaited<ReturnType<typeof handleMessage>>) =>
   handled.map((item) => (item.kind === "thought" ? item.thought.reply : "reply" in item ? item.reply : item.kind === "media" ? `[media ${item.ids.join(",")}]` : item.kind === "choose" ? item.question : `[${item.kind}]`));
@@ -221,52 +222,67 @@ describe("10 Dec: the week card and a clean chat, through the bot", () => {
   const sent = () => calls.filter((call) => /^send(Message|RichMessage)$/.test(call.method));
   afterEach(() => vi.unstubAllEnvs());
 
-  it("'replan my week' posts the card; his answer redraws the same card; his messages go once answered", async () => {
+  const tap = (id: number, data: string, messageId: number): Update =>
+    ({ update_id: id, callback_query: { id: String(id), from: { id: 42, is_bot: false, first_name: "B" }, chat_instance: "1", data, message: { message_id: messageId, date: 1, chat: { id: 42, type: "private" }, text: "card" } } }) as unknown as Update;
+  const cardOf = () => (state.db.rows("settings")[0].week_review as { card?: number } | null)?.card;
+
+  it("'replan my week': one card that taps and words move through its steps; his messages go once answered", async () => {
     calls.length = 0;
-    task({ title: "IELTS line graph study", due_at: "2026-12-08T07:00" });
-    task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00" });
+    const course = task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00", priority: 2 });
+    const broll = task({ title: "Shoot this kind of b-roll", due_at: "2026-12-07T19:30" });
+    const posts = task({ title: "Write Telegram posts like Freya's Talking", due_at: "2026-12-04T20:00" });
     const bot = await botFor();
-    vi.setSystemTime(at("2026-12-10T04:49"));
+    vi.setSystemTime(at("2026-12-10T05:19"));
     state.script = [tools(["week_talk", { action: "start" }])];
     await bot.handleUpdate(text(501, "let's replan my week"));
     expect(sent()).toHaveLength(1);
-    const card = JSON.stringify(sent()[0].payload);
-    expect(card).toContain("Your week");
-    expect(card).toContain("rq:0");
-    expect(card).toContain("wt:end");
-    const cardId = (state.db.rows("settings")[0].week_review as { card?: number }).card!;
-    expect(cardId).toBe(nextId);
-    // His message is gone, once answered.
+    const first = JSON.stringify(sent()[0].payload);
+    expect(first).toContain("Plan the week");
+    expect(first).toContain("What's your main priority this week?");
+    for (const data of ["wp:pick:0", "wp:mind", "wp:next"]) expect(first).toContain(data);
+    const card = cardOf()!;
+    expect(card).toBe(nextId);
     expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 501)).toBe(true);
 
+    // A tap chooses a priority: the same card, the button ticked.
     calls.length = 0;
-    vi.setSystemTime(at("2026-12-10T04:50"));
-    state.script = [
-      tools(["week_goal", { action: "add", title: "IELTS line graph study + 1 essay", week: "this" }], ["week_goal", { action: "add", title: "Launch the course", week: "this" }]),
-      says("Two outcomes set, sir.\n\n? Which overdue first? [IELTS line graph study] [Launch the course]"),
-    ];
-    await bot.handleUpdate(text(503, "IELTS and the course launch"));
-    // Nothing new posted: the same card, redrawn with the outcomes, Tony's line and the next question.
+    await bot.handleUpdate(tap(502, "wp:pick:0", card));
     expect(sent()).toHaveLength(0);
-    const edit = calls.find((call) => call.method === "editMessageText")!;
-    expect(edit.payload.message_id).toBe(cardId);
+    let edit = calls.find((call) => call.method === "editMessageText")!;
+    expect(edit.payload.message_id).toBe(card);
+    expect(JSON.stringify(edit.payload)).toContain("✓ Launch beginner and elementary course");
+
+    // Next: what's left, grouped by the model.
+    calls.length = 0;
+    state.script = [tools(["groups", { groups: [{ name: "Content creation", emoji: "📸", ids: [broll.id, posts.id], note: "script, shoot and post in one go" }, { name: "Teaching", emoji: "🎓", ids: [course.id] }] }])];
+    await bot.handleUpdate(tap(503, "wp:next", card));
+    edit = calls.find((call) => call.method === "editMessageText")!;
+    expect(edit.payload.message_id).toBe(card);
+    expect(JSON.stringify(edit.payload)).toContain("Shall we plan them together?");
+
+    // His words move it too: "yes, let's plan" is the next step; Tony's one line goes under the card.
+    calls.length = 0;
+    vi.setSystemTime(at("2026-12-10T05:21"));
+    state.script = [tools(["week_plan", { action: "next" }]), says("Content first, sir.")];
+    await bot.handleUpdate(text(504, "yes let's plan"));
+    expect(sent()).toHaveLength(0);
+    edit = calls.find((call) => call.method === "editMessageText")!;
     const drawn = JSON.stringify(edit.payload);
-    expect(drawn).toContain("Launch the course");
-    expect(drawn).toContain("💬 Two outcomes set, sir.");
-    expect(drawn).toContain("Which overdue first?");
-    expect(drawn).not.toContain("Outcome added");
-    expect(drawn).toContain("rq:1");
-    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 503)).toBe(true);
+    expect(drawn).toContain("Content creation · 1 of 2");
+    expect(drawn).toContain("💬 Content first, sir.");
+    expect(drawn).toContain("wp:at:0:");
+    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 504)).toBe(true);
 
     // A reminder came in after the card: the card is posted again at the bottom, the old one removed.
     calls.length = 0;
-    state.db.insert("chat_messages", { message_id: cardId + 50, kind: "reminder", created_at: at("2026-12-10T04:55").toISOString(), deleted_at: null, protected: false, incoming: false });
-    vi.setSystemTime(at("2026-12-10T04:56"));
-    state.script = [says("Then the IELTS study first, sir.\n\n? Friday morning? [Yes] [Another day]")];
-    await bot.handleUpdate(text(560, "IELTS first"));
+    state.db.insert("chat_messages", { message_id: card + 50, kind: "reminder", created_at: at("2026-12-10T05:25").toISOString(), deleted_at: null, protected: false, incoming: false });
+    vi.setSystemTime(at("2026-12-10T05:26"));
+    state.script = [tools(["week_plan", { action: "skip" }]), says("Skipped for now, sir.")];
+    await bot.handleUpdate(text(560, "skip this one"));
     expect(sent()).toHaveLength(1);
-    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === cardId)).toBe(true);
-    expect((state.db.rows("settings")[0].week_review as { card?: number }).card).toBe(nextId);
+    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === card)).toBe(true);
+    expect(cardOf()).toBe(nextId);
+    expect(JSON.stringify(sent()[0].payload)).toContain("Teaching · 2 of 2");
   });
 });
 
@@ -292,50 +308,102 @@ describe("Phase P: the weekly planner", () => {
     expect(await addWeekGoal({ title: "Six", week: "2026-11-23" })).toMatchObject({ ok: false });
   });
 
-  it("10 Dec 04:03 'can we replan my week, let's discuss it': a talk about the week, not a printed week plan", async () => {
+  it("10 Dec 05:19, his picture: priorities, then last week's unfinished by theme, then each theme as one session, then the week", async () => {
     const ielts = task({ title: "IELTS line graph study", due_at: "2026-12-08T07:00" });
-    task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00" });
-    task({ title: "Daily stretching", due_at: "2026-12-04T16:45", repeat_rule: "daily" });
-    const podcast = task({ title: "Watch: AI agents podcast", due_at: "2026-12-11T14:15" });
+    const course = task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00", priority: 2 });
+    const broll = task({ title: "Shoot this kind of b-roll", due_at: "2026-12-07T19:30" });
+    const reel = task({ title: "Upload reel to Instagram and 3 stories", due_at: "2026-12-08T13:30" });
+    const posts = task({ title: "Write Telegram posts like Freya's Talking", due_at: "2026-12-04T20:00" });
+    const watch = task({ title: "Watch: Instagram Masterclass (Brock Johnson)", due_at: "2026-12-09T15:00" });
+    const stretch = task({ title: "Daily stretching", due_at: "2026-12-04T16:45", repeat_rule: "daily" });
     state.db.insert("tasks", { title: "Fajr", kind: "prayer", status: "todo", due_at: at("2026-12-11T06:46").toISOString() });
-    const told = await run("can we replan my week? let's discuss it", "2026-12-10T04:03", [tools(["week_talk", { action: "start" }])]);
-    expect(told.thought?.planId).toBeUndefined();
+    const told = await run("can we replan my week? let's discuss it", "2026-12-10T05:19", [tools(["week_talk", { action: "start" }])]);
+    expect(told.thought?.talk).toBe(true);
     expect(state.db.rows("plans")).toHaveLength(0);
-    // 10 Dec 04:18: the first answer was two paragraphs of prose. The card is built in code: a heading, the counts on
-    // one line, the overdue that matter most as a ticking list (one-off tasks before the ones that come round anyway),
-    // and one question whose likely answers are buttons.
-    expect(told.thought?.reply).toBe(
-      [
-        "### 🗓 Your week · Thu 10 – Sun 13 Dec",
-        "_Step 1 of 3 · what matters most_",
-        "",
-        "🏁 **Outcomes** · none yet",
-        "",
-        "⚠️ **3 overdue** · Today **0** · Fri **1** · Sat **0** · Sun **0**",
-        "",
-        "### Overdue that matter most",
-        "- [ ] IELTS line graph study",
-        "- [ ] Launch beginner and elementary course",
-        "- [ ] Daily stretching",
-        "",
-        "**What would make this week a win?**",
-      ].join("\n"),
-    );
-    expect(told.thought?.talk?.options).toEqual(["IELTS line graph study", "Launch beginner and elementary course"]);
-    expect((state.db.rows("settings")[0].week_review as { mode?: string }).mode).toBe("replan");
-    // While the talk is on, Tony sees the rest of the week as it is now, and how to talk about it.
+    const { flowAction, flowView, loadFlow } = await import("../src/lib/week-plan");
+    const now = at("2026-12-10T05:20");
+
+    // 1. Priorities: the two unfinished that matter most (urgent first), and what is on his mind.
+    let flow = (await loadFlow(now))!;
+    expect(flow.stage).toBe("priorities");
+    // Urgent first (the course is P2), then the oldest one-off task; never the routine.
+    expect(flow.suggestions).toEqual(["Launch beginner and elementary course", "Write Telegram posts like Freya's Talking"]);
+    let view = await flowView(flow, now);
+    expect(view.markdown).toContain("**What's your main priority this week?**");
+    expect(view.rows.flat().map((button) => button.data)).toEqual(["wp:pick:0", "wp:pick:1", "wp:mind", "wp:next"]);
+    await flowAction("pick", "0", now);
+    expect(state.db.rows("week_goals").map((goal) => goal.title)).toEqual(["Launch beginner and elementary course"]);
+    view = await flowView((await loadFlow(now))!, now);
+    expect(view.rows[0][0].text).toBe("✓ Launch beginner and elementary course");
+
+    // 2. What's left, grouped by meaning: the Instagram and Telegram work is one theme. The routine is apart.
+    state.script = [
+      tools(["groups", { groups: [
+        { name: "Content creation", emoji: "📸", ids: [posts.id, broll.id, reel.id], note: "script, shoot and post in one go" },
+        { name: "Teaching", emoji: "🎓", ids: [course.id] },
+        { name: "IELTS", emoji: "📚", ids: [ielts.id] },
+        { name: "Watch list", emoji: "🎧", ids: [watch.id] },
+      ] }]),
+    ];
+    await flowAction("next", undefined, now);
+    flow = (await loadFlow(now))!;
+    expect(flow.stage).toBe("left");
+    expect(flow.routines).toEqual([stretch.id]);
+    view = await flowView(flow, now);
+    expect(view.markdown).toContain("Sir, these **6 tasks** weren't finished. Shall we plan them together?");
+    expect(view.markdown).toContain("- 📸 Content creation · **3**");
+    expect(view.markdown).toContain("🔁 **1 routine missed**");
+    await flowAction("routines", undefined, now);
+    expect(localDateOf(byTitle("Daily stretching").due_at)).toBe("2026-12-10");
+
+    // 3. One theme at a time, as one session; the three content tasks at one start time, ringing once.
+    await flowAction("plan", undefined, now);
+    flow = (await loadFlow(now))!;
+    view = await flowView(flow, now);
+    expect(view.markdown).toContain("### 📸 Content creation · 1 of 4");
+    expect(view.markdown).toContain("- [ ] Shoot this kind of b-roll");
+    expect(view.markdown).toMatch(/💡 Script, shoot and post in one go\. \*\*.+\*\*, about \*\*\d/);
+    const slot = view.rows[0][0].data;
+    expect(slot).toMatch(/^wp:at:0:\d+$/);
+    await flowAction("at", slot.slice("wp:at:".length), now);
+    const content = [posts, broll, reel].map((row) => byTitle(String(row.title)));
+    expect(new Set(content.map((row) => row.due_at)).size).toBe(1);
+    expect(content.every((row) => (row.tags as string[]).includes("together"))).toBe(true);
+    expect(state.db.rows("reminders").filter((row) => content.some((task) => task.id === row.task_id) && row.state === "scheduled")).toHaveLength(3);
+
+    // Teaching is skipped, IELTS goes to someday by his words (the tool), the watch list is parked.
+    await flowAction("skip", "1", now);
+    await flowAction("someday", undefined, now);
+    expect(byTitle("IELTS line graph study").free_time).toBe(true);
+    await flowAction("someday", "3", now);
+
+    // 4. The week as set.
+    flow = (await loadFlow(now))!;
+    expect(flow.stage).toBe("done");
+    view = await flowView(flow, now);
+    expect(view.markdown).toContain("### ✓ Week set");
+    expect(view.markdown).toContain("🏁 **Priorities:** Launch beginner and elementary course");
+    expect(view.markdown).toContain("📸 Content creation (3)");
+    expect(view.markdown).toContain("🌙 **Someday:** 📚 IELTS (1) · 🎧 Watch list (1)");
+    expect(view.markdown).toContain("⏭ **Not planned:** 🎓 Teaching (1)");
+    expect(view.rows).toEqual([]);
+  });
+
+  it("while the planning is open Tony sees its step and how words move it; without the model the themes come from the titles", async () => {
+    task({ title: "Shoot this kind of b-roll", due_at: "2026-12-07T19:30" });
+    task({ title: "Write Telegram posts like Freya's Talking", due_at: "2026-12-04T20:00" });
+    task({ title: "IELTS line graph study", due_at: "2026-12-08T07:00" });
+    await run("plan my week with me", "2026-12-10T05:19", [tools(["week_talk", { action: "start" }])]);
     const { weekTalkForPrompt } = await import("../src/lib/week-review");
-    const view = (await weekTalkForPrompt(at("2026-12-10T04:10")))!;
-    expect(view).toContain("REPLAN TALK is on");
-    expect(view).toContain("Your words go into the week card");
-    expect(view).toContain(`IELTS line graph study (Tue 8 Dec)`);
-    expect(view).toContain(`#${ielts.id} IELTS line graph study`);
-    expect(view).toContain(`Fri 11 Dec: 14:15 #${podcast.id} Watch: AI agents podcast.`);
-    expect(view).not.toContain("Fajr");
-    // "That's it, the week is sorted": the talk ends.
-    const { runTool } = await import("../src/lib/brain/tools");
-    await runTool("week_talk", { action: "end" }, at("2026-12-10T04:30"));
-    expect(await weekTalkForPrompt(at("2026-12-10T04:31"))).toBeUndefined();
+    const prompt = (await weekTalkForPrompt(at("2026-12-10T05:20")))!;
+    expect(prompt).toContain("WEEK PLANNING is on");
+    expect(prompt).toContain("Step 1, his priorities this week.");
+    // The model is down: the grouping falls back to themes from the titles.
+    const { flowAction, loadFlow } = await import("../src/lib/week-plan");
+    state.script = ["FAIL"];
+    await flowAction("next", undefined, at("2026-12-10T05:21"));
+    const groups = (await loadFlow(at("2026-12-10T05:21")))!.groups!;
+    expect(groups.map((group) => [group.name, group.ids.length])).toEqual([["Content creation", 2], ["IELTS", 1]]);
   });
 
   it("on a Sunday an outcome with no week named is for the week ahead", async () => {

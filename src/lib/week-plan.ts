@@ -1,0 +1,394 @@
+import "server-only";
+import { chat, type ToolDefinition } from "./brain/model";
+import { currentCycle } from "./cycle";
+import { requireDb } from "./db";
+import { finishTask } from "./recurrence";
+import { scheduleReminder, settleReminders } from "./reminders";
+import { getRoutine } from "./routine";
+import { blockedRanges, kindOf, preferredRanges } from "./routine-rules";
+import { busyIntervals, dayWindow, placeAll, type Interval } from "./schedule";
+import { getSettings, updateSettings } from "./settings";
+import { OPEN_STATUSES, TOGETHER_TAG, type Task } from "./tasks";
+import { formatTime, localDate, parseLocalDateTime } from "./time";
+import { addWeekGoal, removeWeekGoal, type WeekGoal } from "./week-goals";
+import { buttonLabel, fallbackGroups, settleGroups, suggestPriorities, type Flow, type Group } from "./week-plan-rules";
+import { planningWeek, shiftDay } from "./week-rules";
+
+/**
+ * Planning the week together (10 Dec): one card in the chat, four steps, every step a tap (or his words, through
+ * the week_plan tool). The pure rules are in week-plan-rules.ts; this keeps the state, reads and writes his tasks,
+ * and draws the card. The bot sends or redraws it.
+ */
+export type Row = { text: string; data: string }[];
+export type FlowView = { markdown: string; rows: Row[] };
+
+const MINUTE = 60_000;
+/** How long the planning stays open after it began. */
+const FLOW_HOURS = 4;
+const TZ = "Asia/Tashkent";
+
+const dayName = (day: string) => new Intl.DateTimeFormat("en-GB", { timeZone: TZ, weekday: "short", day: "numeric", month: "short" }).format(parseLocalDateTime(`${day}T12:00`)!);
+const weekday = (at: Date) => new Intl.DateTimeFormat("en-GB", { timeZone: TZ, weekday: "short" }).format(at);
+
+/** The planning in progress, if any (it lives in settings.week_review, beside the Sunday talk). */
+export async function loadFlow(now = new Date()): Promise<Flow | undefined> {
+  const state = ((await getSettings().catch(() => undefined)) as { week_review?: Flow | null } | undefined)?.week_review;
+  if (!state?.at || state.mode !== "replan" || !state.stage || now.getTime() - new Date(state.at).getTime() > FLOW_HOURS * 60 * 60_000) return undefined;
+  return state;
+}
+
+export const saveFlow = (flow: Flow | null) => updateSettings({ week_review: flow } as never);
+
+async function openTasks(): Promise<Task[]> {
+  const { data, error } = await requireDb().from("tasks").select().in("status", OPEN_STATUSES).limit(500);
+  if (error) throw new Error(`week plan: ${error.message}`);
+  return ((data ?? []) as Task[]).filter((task) => task.kind !== "prayer");
+}
+
+/** The days left to plan: from today (or the planned week's Monday) to its Sunday. */
+function daysLeft(flow: Pick<Flow, "week">, now: Date): string[] {
+  const today = localDate(now);
+  const days: string[] = [];
+  for (let day = today > flow.week ? today : flow.week; day <= shiftDay(flow.week, 6); day = shiftDay(day, 1)) days.push(day);
+  return days;
+}
+
+const span = (flow: Pick<Flow, "week">, now: Date) => {
+  const days = daysLeft(flow, now);
+  const first = days[0] ?? flow.week;
+  const last = shiftDay(flow.week, 6);
+  return `${first.slice(0, 7) === last.slice(0, 7) ? dayName(first).replace(/ \w+$/, "") : dayName(first)} – ${dayName(last)}`;
+};
+
+/** Last week's unfinished, as the planning sees them: overdue one-off tasks, and the routines that come round anyway. */
+function leftOver(tasks: Task[], now: Date): { tasks: Task[]; routines: Task[] } {
+  const today = localDate(now);
+  const overdue = tasks.filter((task) => task.due_at && !task.anytime && localDate(new Date(task.due_at)) < today);
+  return { tasks: overdue.filter((task) => !task.repeat_rule), routines: overdue.filter((task) => task.repeat_rule) };
+}
+
+async function goalsOf(week: string): Promise<WeekGoal[]> {
+  const { data } = await requireDb().from("week_goals").select().eq("week_start", week).order("id");
+  return (data ?? []) as WeekGoal[];
+}
+
+/** The rest of his week as plain facts, for Tony's prompt while the planning is on. Never sent to him as it is. */
+export async function planFacts(now = new Date()): Promise<string> {
+  const today = localDate(now);
+  const week = planningWeek(today);
+  const tasks = await openTasks();
+  const { tasks: left, routines } = leftOver(tasks, now);
+  const lines = [`Today: ${dayName(today)}. Planning the week ${span({ week }, now)}.`];
+  lines.push(left.length ? `Unfinished from last week (${left.length}): ${left.slice(0, 20).map((task) => `#${task.id} ${task.title}`).join("; ")}.` : "Nothing one-off is left over from last week.");
+  if (routines.length) lines.push(`Routines missed (they come round anyway): ${routines.map((task) => task.title).join("; ")}.`);
+  for (const day of daysLeft({ week }, now)) {
+    const onDay = tasks.filter((task) => task.due_at && localDate(new Date(task.due_at)) === day);
+    lines.push(`${dayName(day)}: ${onDay.length ? onDay.slice(0, 10).map((task) => `${task.anytime ? "any time" : formatTime(new Date(task.due_at!))} ${task.title}`).join("; ") : "nothing yet"}.`);
+  }
+  return lines.join("\n");
+}
+
+/** "replan my week": the planning begins at its first step, the priorities. */
+export async function startFlow(now = new Date()): Promise<Flow> {
+  const today = localDate(now);
+  const week = planningWeek(today);
+  const [tasks, last, chosen, facts, before, cycle] = await Promise.all([openTasks(), goalsOf(shiftDay(week, -7)), goalsOf(week), planFacts(now), loadFlow(now), currentCycle(now).catch(() => undefined)]);
+  const suggestions = suggestPriorities({
+    unfinishedGoals: last.filter((goal) => !goal.done).map((goal) => goal.title),
+    overdue: leftOver(tasks, now).tasks,
+    chosen: chosen.map((goal) => goal.title),
+    focus: cycle && cycle.status.state === "running" ? cycle.goals.filter((goal) => !goal.done).map((goal) => goal.title) : [],
+  });
+  // A planning already open keeps its card, so the new one can take its place.
+  const flow: Flow = { at: now.toISOString(), facts, mode: "replan", stage: "priorities", week, suggestions, ...(before?.card ? { card: before.card } : {}) };
+  await saveFlow(flow);
+  return flow;
+}
+
+const GROUP_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "groups",
+    description: "Give the groups.",
+    parameters: {
+      type: "object",
+      properties: {
+        groups: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "1 to 3 words, e.g. Content creation" },
+              emoji: { type: "string", description: "One emoji" },
+              ids: { type: "array", items: { type: "integer" } },
+              note: { type: "string", description: "Why these go in one session, at most 12 words, to him: 'script, shoot and post in one go'" },
+            },
+            required: ["name", "emoji", "ids"],
+          },
+        },
+      },
+      required: ["groups"],
+    },
+  },
+};
+
+/** His unfinished tasks in themes he can do in one sitting: the model's reading, made safe; by theme if it cannot. */
+async function groupTasks(tasks: Task[]): Promise<Group[]> {
+  if (tasks.length === 0) return [];
+  const projects = ((await requireDb().from("projects").select("id, name")).data ?? []) as { id: number; name: string }[];
+  const area = (id: number | null | undefined) => projects.find((project) => project.id === id)?.name;
+  try {
+    const system = [
+      "You help Behruzbek, an English teacher and content creator, plan his week. Group his unfinished tasks into themes he can do in one sitting:",
+      "content creation (scripts, shooting, editing, posting reels, stories and posts on Instagram, Telegram, YouTube), IELTS study, teaching and course work, videos to watch, coding, errands.",
+      "Two to six groups, every task in exactly one group, the group that matters most first. One emoji each.",
+    ].join(" ");
+    const user = tasks.map((task) => `#${task.id} ${task.title}${area(task.project_id) ? ` (${area(task.project_id)})` : ""}`).join("\n");
+    const answer = await chat({ system, messages: [{ role: "user", content: user }], tools: [GROUP_TOOL], force: "groups" });
+    const call = answer.tool_calls?.find((entry) => entry.function.name === "groups");
+    const proposed = (JSON.parse(call?.function.arguments || "{}") as { groups?: Record<string, unknown>[] }).groups ?? [];
+    const groups = settleGroups(proposed, tasks);
+    if (groups.length) return groups;
+  } catch (error) {
+    console.error("Week plan: grouping by the model failed, grouping by theme:", error);
+  }
+  return fallbackGroups(tasks, area);
+}
+
+/** Up to two free times for a group's whole session on the days left, where his routine puts that kind of work. */
+async function sessionSlots(flow: Flow, group: Group, now: Date): Promise<Date[]> {
+  const [routine, tasks] = await Promise.all([getRoutine(), requireDb().from("tasks").select().in("status", OPEN_STATUSES).not("due_at", "is", null).limit(500)]);
+  const ids = new Set(group.ids);
+  const all = (tasks.data ?? []) as Task[];
+  const busy: Interval[] = busyIntervals(all.filter((task) => !ids.has(task.id)));
+  // Sessions already set in this planning are busy for their whole length.
+  for (const session of flow.sessions ?? []) {
+    const start = new Date(session.at).getTime();
+    busy.push({ start, end: start + (flow.groups?.[session.group]?.minutes ?? 60) * MINUTE });
+  }
+  const members = all.filter((task) => ids.has(task.id));
+  const kinds = members.map((task) => kindOf(task.title));
+  const kind = kinds.sort((x, y) => kinds.filter((k) => k === y).length - kinds.filter((k) => k === x).length)[0] ?? "other";
+  const deep = ["content", "study", "coding", "prep"].includes(kind);
+  const earliest = new Date(Math.ceil((now.getTime() + 30 * MINUTE) / (15 * MINUTE)) * 15 * MINUTE);
+  const options: Date[] = [];
+  for (const day of daysLeft(flow, now)) {
+    const noon = parseLocalDateTime(`${day}T12:00`)!;
+    const window = dayWindow(noon, routine.sleep, routine.wake);
+    const fit = placeAll([{ id: -1, title: group.name, minutes: group.minutes, priority: 2, deep, within: preferredRanges(routine, kind, noon), avoid: blockedRanges(routine, kind, noon) }], busy, [window], earliest);
+    if (fit.placed[0]) options.push(fit.placed[0].at);
+    if (options.length === 2) break;
+  }
+  return options;
+}
+
+const when = (at: Date, now: Date) => {
+  const day = localDate(at);
+  const label = day === localDate(now) ? "Today" : day === shiftDay(localDate(now), 1) ? "Tomorrow" : weekday(at);
+  return `${label} ${formatTime(at)}`;
+};
+const hours = (minutes: number) => (minutes % 60 === 0 ? `${minutes / 60} hour${minutes === 60 ? "" : "s"}` : minutes < 60 ? `${minutes} minutes` : `${Math.floor(minutes / 60)}h ${minutes % 60}min`);
+
+/** The card for the step the planning is at, with its buttons. Tony's line, if he said one, goes under it. */
+export async function flowView(flow: Flow, now = new Date(), say?: string): Promise<FlowView> {
+  const words = say?.trim() ? `💬 ${say.trim()}` : undefined;
+  const title = (step: number, name: string) => [`### 🗓 Plan the week · ${span(flow, now)}`, `_Step ${step} of 4 · ${name}_`];
+
+  if (flow.stage === "priorities") {
+    const [chosen, cycle] = await Promise.all([goalsOf(flow.week), currentCycle(now).catch(() => undefined)]);
+    const picked = (title: string) => chosen.some((goal) => goal.title.toLowerCase() === title.toLowerCase());
+    const twelve = cycle && cycle.status.state === "running" ? cycle.goals.filter((goal) => !goal.done) : [];
+    const lines = [...title(1, "your priorities")];
+    if (twelve.length) lines.push(`🎯 12 weeks: ${twelve.map((goal) => `**${goal.title}**`).join(" · ")}`);
+    lines.push("", "**What's your main priority this week?**");
+    lines.push(flow.suggestions.length ? `${flow.suggestions.length === 2 ? "These two were" : "This was"} left unfinished and matter most. Tap to choose, or tell me what's on your mind.` : "Tell me what's on your mind for this week.");
+    if (chosen.length) lines.push("", `🏁 **Chosen:** ${chosen.map((goal) => goal.title).join(" · ")}`);
+    if (words) lines.push("", words);
+    const rows: Row[] = flow.suggestions.map((suggestion, index) => [{ text: `${picked(suggestion) ? "✓ " : ""}${buttonLabel(suggestion)}`, data: `wp:pick:${index}` }]);
+    rows.push([{ text: "💭 Something on my mind", data: "wp:mind" }]);
+    rows.push([{ text: "Next →", data: "wp:next" }]);
+    return { markdown: lines.join("\n"), rows };
+  }
+
+  if (flow.stage === "left") {
+    const groups = flow.groups ?? [];
+    const count = groups.reduce((sum, group) => sum + group.ids.length, 0);
+    const lines = [...title(2, "what's left from last week"), ""];
+    if (count) {
+      lines.push(`Sir, these **${count} tasks** weren't finished. Shall we plan them together?`, "");
+      lines.push(...groups.map((group) => `- ${group.emoji} ${group.name} · **${group.ids.length}**`));
+    } else lines.push("Nothing is left over from last week, sir. 🎉");
+    const routines = flow.routines ?? [];
+    if (routines.length && !flow.routinesMoved) lines.push("", `🔁 **${routines.length} routine${routines.length === 1 ? "" : "s"} missed** (they come round anyway)`);
+    if (flow.routinesMoved) lines.push("", "🔁 Routines moved to their next time.");
+    if (words) lines.push("", words);
+    const rows: Row[] = [];
+    if (count) rows.push([{ text: "Yes, let's plan", data: "wp:plan" }]);
+    if (routines.length && !flow.routinesMoved) rows.push([{ text: "🔁 Move routines to their next time", data: "wp:routines" }]);
+    rows.push([{ text: count ? "Not now" : "Finish", data: "wp:end" }]);
+    return { markdown: lines.join("\n"), rows };
+  }
+
+  if (flow.stage === "group") {
+    const groups = flow.groups ?? [];
+    const index = flow.group ?? 0;
+    const group = groups[index];
+    const { data } = await requireDb().from("tasks").select("id, title, status").in("id", group.ids);
+    const members = ((data ?? []) as Pick<Task, "id" | "title" | "status">[]).sort((x, y) => group.ids.indexOf(x.id) - group.ids.indexOf(y.id));
+    const open = members.filter((task) => OPEN_STATUSES.includes(task.status));
+    const lines = [`### ${group.emoji} ${group.name} · ${index + 1} of ${groups.length}`, "_Step 3 of 4 · planning together_", ""];
+    lines.push(...members.map((task) => (OPEN_STATUSES.includes(task.status) ? `- [ ] ${task.title}` : `- [x] ~~${task.title}~~`)));
+    const rows: Row[] = [];
+    if (open.length === 0) {
+      lines.push("", "All done already, sir. ✓");
+      rows.push([{ text: "Next →", data: `wp:skip:${index}` }]);
+    } else {
+      const slots = await sessionSlots(flow, { ...group, ids: open.map((task) => task.id) }, now);
+      const why = group.note ? `${group.note.charAt(0).toUpperCase()}${group.note.slice(1).replace(/[.!]$/, "")}.` : open.length > 1 ? "These go well in one session." : "";
+      lines.push(
+        "",
+        slots.length
+          ? `💡 ${why ? `${why} ` : ""}**${when(slots[0], now)}**, about **${hours(group.minutes)}**?`
+          : `💡 No free ${hours(group.minutes)} left this week. Park ${open.length > 1 ? "them" : "it"} for later, or name a time.`,
+      );
+      if (slots.length) rows.push(slots.map((at) => ({ text: when(at, now), data: `wp:at:${index}:${Math.round(at.getTime() / MINUTE)}` })));
+      rows.push([
+        { text: "⏰ Another time", data: `wp:other:${index}` },
+        { text: "🌙 Someday", data: `wp:someday:${index}` },
+      ]);
+      rows.push([{ text: "Skip →", data: `wp:skip:${index}` }]);
+    }
+    if (words) lines.push("", words);
+    return { markdown: lines.join("\n"), rows };
+  }
+
+  // Done: the week as set.
+  const groups = flow.groups ?? [];
+  const chosen = await goalsOf(flow.week);
+  const lines = [`### ✓ Week set · ${span(flow, now)}`];
+  if (chosen.length) lines.push("", `🏁 **Priorities:** ${chosen.map((goal) => goal.title).join(" · ")}`);
+  const sessions = [...(flow.sessions ?? [])].sort((x, y) => x.at.localeCompare(y.at));
+  if (sessions.length) {
+    lines.push("", "**Sessions**");
+    for (const session of sessions) {
+      const group = groups[session.group];
+      const at = new Date(session.at);
+      lines.push(`- ${dayName(localDate(at))}, ${formatTime(at)} · ${group.emoji} ${group.name} (${group.ids.length})`);
+    }
+  }
+  const parked = (flow.someday ?? []).map((index) => groups[index]).filter(Boolean);
+  if (parked.length) lines.push("", `🌙 **Someday:** ${parked.map((group) => `${group.emoji} ${group.name} (${group.ids.length})`).join(" · ")}`);
+  const skipped = (flow.skipped ?? []).map((index) => groups[index]).filter(Boolean);
+  if (skipped.length) lines.push("", `⏭ **Not planned:** ${skipped.map((group) => `${group.emoji} ${group.name} (${group.ids.length})`).join(" · ")}`);
+  if (flow.routinesMoved) lines.push("", "🔁 Routines moved to their next time.");
+  if (words) lines.push("", words);
+  return { markdown: lines.join("\n"), rows: [] };
+}
+
+/** On to the next group, or to the end. */
+const advance = (flow: Flow): Flow => {
+  const next = (flow.group ?? 0) + 1;
+  return next < (flow.groups?.length ?? 0) ? { ...flow, group: next } : { ...flow, stage: "done" };
+};
+
+/**
+ * One step of the planning, from a tap or from his words (the week_plan tool). Returns the new state and a few
+ * words for the screen. Nothing here sends anything: the bot redraws the card.
+ */
+export async function flowAction(action: string, arg: string | undefined, now = new Date()): Promise<{ flow?: Flow; toast: string }> {
+  const flow = await loadFlow(now);
+  if (!flow) return { toast: "This planning has ended, sir." };
+  const save = async (next: Flow, toast: string) => (await saveFlow(next), { flow: next, toast });
+
+  switch (action) {
+    case "pick": {
+      const title = flow.suggestions[Number(arg)];
+      if (!title || flow.stage !== "priorities") return { flow, toast: "" };
+      const goals = await goalsOf(flow.week);
+      const same = goals.find((goal) => goal.title.toLowerCase() === title.toLowerCase());
+      if (same) {
+        await removeWeekGoal(same.id);
+        return { flow, toast: "Taken off, sir." };
+      }
+      const added = await addWeekGoal({ title, week: flow.week });
+      return { flow, toast: added.ok ? "✓ A priority this week" : added.error };
+    }
+    case "next":
+    case "plan": {
+      if (flow.stage === "priorities") {
+        const { tasks, routines } = leftOver(await openTasks(), now);
+        const groups = await groupTasks(tasks);
+        return save({ ...flow, stage: "left", groups, routines: routines.map((task) => task.id) }, "What's left from last week");
+      }
+      if (flow.stage === "left") return save((flow.groups ?? []).length ? { ...flow, stage: "group", group: 0 } : { ...flow, stage: "done" }, "");
+      if (flow.stage === "group") return save(advance(flow), "");
+      return { flow, toast: "" };
+    }
+    case "routines": {
+      const { data } = await requireDb().from("tasks").select().in("id", flow.routines ?? []);
+      for (const task of (data ?? []) as Task[]) if (OPEN_STATUSES.includes(task.status)) await finishTask(task, "skipped", now);
+      return save({ ...flow, routinesMoved: true }, "🔁 Routines moved to their next time");
+    }
+    case "at":
+    case "place": {
+      if (flow.stage !== "group") return { flow, toast: "" };
+      const [groupText, minuteText] = action === "at" ? (arg ?? "").split(":") : [String(flow.group ?? 0), ""];
+      const index = Number(groupText);
+      if (index !== (flow.group ?? 0)) return { flow, toast: "That group is already planned, sir." };
+      const at = action === "at" ? new Date(Number(minuteText) * MINUTE) : arg ? parseLocalDateTime(arg.slice(0, 16)) : undefined;
+      if (!at || Number.isNaN(at.getTime())) return { flow, toast: "Which day and time, sir?" };
+      if (at.getTime() < now.getTime()) return { flow, toast: "That time has already passed, sir." };
+      const group = flow.groups![index];
+      // One session: every task of the group at the same start, tagged as done together, so they ring once.
+      const { data } = await requireDb().from("tasks").select().in("id", group.ids);
+      for (const task of ((data ?? []) as Task[]).filter((row) => OPEN_STATUSES.includes(row.status))) {
+        const tags = [...new Set([...(task.tags ?? []), TOGETHER_TAG])];
+        await requireDb().from("tasks").update({ due_at: at.toISOString(), status: "todo", anytime: false, free_time: false, tags }).eq("id", task.id);
+        await scheduleReminder(task.id, at);
+      }
+      return save(advance({ ...flow, sessions: [...(flow.sessions ?? []), { group: index, at: at.toISOString() }] }), `✓ ${group.name} → ${when(at, now)}`);
+    }
+    case "someday": {
+      if (flow.stage !== "group") return { flow, toast: "" };
+      const index = arg !== undefined && arg !== "" ? Number(arg) : flow.group ?? 0;
+      if (index !== (flow.group ?? 0)) return { flow, toast: "" };
+      const group = flow.groups![index];
+      for (const id of group.ids) {
+        await requireDb().from("tasks").update({ due_at: null, status: "inbox", free_time: true }).eq("id", id).in("status", OPEN_STATUSES);
+        await settleReminders(id);
+      }
+      return save(advance({ ...flow, someday: [...(flow.someday ?? []), index] }), `🌙 ${group.name}: someday`);
+    }
+    case "skip": {
+      if (flow.stage !== "group") return { flow, toast: "" };
+      const index = arg !== undefined && arg !== "" ? Number(arg) : flow.group ?? 0;
+      if (index !== (flow.group ?? 0)) return { flow, toast: "" };
+      return save(advance({ ...flow, skipped: [...(flow.skipped ?? []), index] }), "");
+    }
+    case "end":
+      return save({ ...flow, stage: "done" }, "Week set, sir.");
+    default:
+      return { flow, toast: "" };
+  }
+}
+
+/** What Tony needs to know while the planning is on: the step, what it holds, and how his words move it. */
+export function flowPrompt(flow: Flow): string {
+  const groups = flow.groups ?? [];
+  const step =
+    flow.stage === "priorities"
+      ? `Step 1, his priorities this week. Suggested: ${flow.suggestions.join("; ") || "none"}. What he names as a priority: week_goal add (week ${flow.week}). When he is done choosing: week_plan next.`
+      : flow.stage === "left"
+        ? `Step 2, last week's unfinished, grouped: ${groups.map((group) => `${group.name} (${group.ids.length})`).join("; ") || "none"}. "Yes, let's plan": week_plan next. "Not now": week_plan end. Missed routines to their next time: week_plan routines.`
+        : flow.stage === "group"
+          ? `Step 3, planning the group "${groups[flow.group ?? 0]?.name}" (tasks ${groups[flow.group ?? 0]?.ids.map((id) => `#${id}`).join(", ")}) as one session. A day and time he gives: week_plan place with at (YYYY-MM-DDTHH:MM). "Skip", "later", "not this week": week_plan skip. "Someday", "park it": week_plan someday. A task he says is done: complete_task.`
+          : "The planning is finished.";
+  return [
+    "WEEK PLANNING is on: a card in the chat leads it step by step with buttons; he may answer in words instead (voice or typed).",
+    "Your words go into the card as one line under it: say at most one short line (or nothing). Never list his tasks, groups or the week: the card shows them.",
+    step,
+    "\"Stop\", \"that's enough\", \"done planning\": week_plan end.",
+    "The week as it stands:",
+    flow.facts,
+  ].join("\n");
+}

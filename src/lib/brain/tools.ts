@@ -25,7 +25,7 @@ import { startDate } from "../smart-inbox-rules";
 import { addWeekGoal, removeWeekGoal, setWeekGoalDone } from "../week-goals";
 import { addCycleGoal, removeCycleGoal, setCycleGoalDone, startCycle } from "../cycle";
 import { weekNamed } from "../week-rules";
-import { endWeekTalk, REPLAN_RULES, startReplanTalk } from "../week-review";
+import { flowAction, startFlow } from "../week-plan";
 import { clearBig3, setBig3 } from "../big3";
 import { addSubtasks, allDone, findSubtask, progress, removeSubtask, setSubtaskDone, subtasksFor } from "../subtasks";
 import { normalTag, normalTags, prefixTag, tagsFor } from "../tags";
@@ -208,11 +208,17 @@ export const TOOLS: ToolDefinition[] = [
     },
     ["action"],
   ),
-  // Rethinking the week by talking (10 Dec): the facts of the rest of the week, and Tony talks it through.
+  // Planning the week together (10 Dec): a card that leads step by step; his words can move it too.
   tool(
     "week_talk",
-    "He wants to rethink, replan, discuss or go through the rest of his week with you (\"let's replan my week\", \"help me rethink this week\", \"plan my week with me\", \"let's go through my week\", in any words or language): start. The result holds the week's facts and how to talk: reply in a few lines and ask one question; never list the whole week or call plan. end: he says the week is sorted or moves on to something else.",
+    "He wants to plan, replan, rethink or go through his week with you (\"let's replan my week\", \"plan my week with me\", \"help me organize this week\", in any words or language): start. Tony shows the planning card (priorities, then last week's unfinished by theme, then each theme as one session, then the week as set). end: he stops planning.",
     { action: { type: "string", enum: ["start", "end"] } },
+    ["action"],
+  ),
+  tool(
+    "week_plan",
+    "While the week planning card is open and he answers in words instead of tapping: next (done with this step: from priorities to what's left, or on to the next group), place (the current group's session at the time he says, at YYYY-MM-DDTHH:MM), skip (leave the current group unplanned), someday (park the current group on the Free Time list), routines (move missed routines to their next time), end (stop). A priority he names: week_goal add.",
+    { action: { type: "string", enum: ["next", "place", "skip", "someday", "routines", "end"] }, at: { type: "string", description: "place: YYYY-MM-DDTHH:MM" } },
     ["action"],
   ),
   // The 12-week year (Phase T): up to three big, measurable goals for 84 days.
@@ -1051,12 +1057,21 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
 
     case "week_talk": {
       if (args.action === "end") {
-        const card = await endWeekTalk();
-        return { ok: true, ended: true, ...(card ? { card_id: card } : {}), note: "The week card now shows the summary. Say one short line, or nothing." };
+        const ended = await flowAction("end", undefined, now);
+        return { ok: true, ended: true, note: ended.flow ? "The planning card now shows the week as set. Say one short line, or nothing." : "No planning was open." };
       }
-      const { facts, card } = await startReplanTalk(now);
+      await startFlow(now);
       // The card is his answer (built in code, shown with its buttons); the model says nothing more this turn.
-      return { ok: true, facts, how: REPLAN_RULES, card, note: "The week card is shown to him with its question and buttons. Say nothing more now." };
+      return { ok: true, started: true, note: "The planning card is shown to him, at step 1 (his priorities). Say nothing more now." };
+    }
+
+    case "week_plan": {
+      const action = String(args.action ?? "");
+      if (!["next", "place", "skip", "someday", "routines", "end"].includes(action)) return fail("action must be next, place, skip, someday, routines or end");
+      if (action === "place" && !(typeof args.at === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(args.at))) return fail("place needs at as YYYY-MM-DDTHH:MM");
+      const result = await flowAction(action, typeof args.at === "string" ? args.at : undefined, now);
+      if (!result.flow) return fail(result.toast || "no planning is open");
+      return { ok: true, step: result.flow.stage, done: result.toast || undefined, note: "The card is redrawn at the step shown. Say at most one short line." };
     }
 
     case "week_goal": {

@@ -192,14 +192,12 @@ export async function think(
   changed?: number[];
   /** Every change was done, dropped or moved, and nothing else happened: its confirmation can go soon. */
   settled?: boolean;
-  /** The week talk began: its card (built in code) is the reply, its likely answers are buttons. */
-  talk?: { markdown: string; question: string; options: string[] };
+  /** The week planning began: the bot shows its card (built in code). */
+  talk?: boolean;
   /** The one question the reply asks, last and in bold, and its likely answers (buttons), from shapeReply. */
   question?: { text: string; options: string[] };
   /** The reply without its question (for the week card, which shows the question itself). */
   replyBody?: string;
-  /** The week talk ended this turn: its card (this message id) is folded into a summary. */
-  talkEnded?: number;
 }> {
   const { channel = "telegram", now = new Date(), context: note, part, rejected = [], held = [] } = options;
   const tools: string[] = [];
@@ -212,8 +210,7 @@ export async function think(
   const plansByDay = new Map<string, number>();
   const planIdsOf = () => [...plansByDay].sort(([x], [y]) => x.localeCompare(y)).map(([, id]) => id);
   let choices: { question: string; options: string[] } | undefined;
-  let talk: { markdown: string; question: string; options: string[] } | undefined;
-  let talkEnded: number | undefined;
+  let talk = false;
   // Saved photos or files he asked to see again.
   let mediaIds: number[] | undefined;
   const offerIds: number[] = [];
@@ -343,8 +340,7 @@ export async function think(
             plansByDay.delete(planned);
             plansByDay.set(planned, planId);
           }
-          if (call.function.name === "week_talk" && (outcome as { card?: unknown }).card) talk = (outcome as unknown as { card: NonNullable<typeof talk> }).card;
-          if (call.function.name === "week_talk" && typeof (outcome as { card_id?: unknown }).card_id === "number") talkEnded = (outcome as unknown as { card_id: number }).card_id;
+          if (call.function.name === "week_talk" && (outcome as { started?: unknown }).started === true) talk = true;
           if (call.function.name === "media" && Array.isArray((outcome as { media_ids?: unknown }).media_ids)) mediaIds = (outcome as unknown as { media_ids: number[] }).media_ids;
           if (call.function.name === "ask") {
             // Only times that are actually free are offered as buttons.
@@ -438,9 +434,9 @@ export async function think(
       reply = tidyReply(choices.question, [...taskIds]) || choices.question;
       break;
     }
-    // The week talk's card is the whole answer this turn.
+    // The planning card is the whole answer this turn.
     if (talk) {
-      reply = talk.markdown;
+      reply = "🗓 Planning the week together.";
       break;
     }
     // Several proposals in one turn are one question with one ✓ (23 Nov 04:18: thirteen removals were
@@ -811,7 +807,7 @@ export async function think(
   const settling = (change: { tool: DoneAction["tool"]; wrote?: Record<string, unknown> }) =>
     change.tool === "complete_task" || (change.tool === "update_task" && Boolean(change.wrote) && Object.keys(change.wrote!).every((key) => ["status", "due_at", "day"].includes(key)));
   const settled = changes.size > 0 && [...changes.values()].every(settling) && saved.length + remembered.length + forgotten.length + routineSet.length + ruleLines.length === 0 && !clash && !slot && !proposal;
-  return { talk, question, replyBody: shaped?.body, talkEnded, reply, tools, titles, planId, ...(plansByDay.size > 1 ? { planIds: planIdsOf() } : {}), choices, mediaIds, offerIds: offerIds.filter(Number.isFinite), fetched, clash, askComplete, slot, areaAsk, proposal, sendItems, showRules, showUndo, libraryChoices, changed: [...changes.keys()], settled };
+  return { talk: talk || undefined, question, replyBody: shaped?.body, reply, tools, titles, planId, ...(plansByDay.size > 1 ? { planIds: planIdsOf() } : {}), choices, mediaIds, offerIds: offerIds.filter(Number.isFinite), fetched, clash, askComplete, slot, areaAsk, proposal, sendItems, showRules, showUndo, libraryChoices, changed: [...changes.keys()], settled };
 }
 
 /** A day he named, without a time: he is asked (best first), Tony's own pick for an "auto" kind, or two halves offered. */

@@ -2,7 +2,8 @@ import "server-only";
 import { Bot, Context, InlineKeyboard, InputFile } from "grammy";
 import type { Message, MessageOrigin, Update } from "grammy/types";
 import { askForSlot, keyboardOf, runAction } from "./actions";
-import { endWeekTalk, liveTalk, setTalkCard, startWeekTalk, weekCard, type CardView } from "./week-review";
+import { endWeekTalk, startWeekTalk } from "./week-review";
+import { flowAction, flowView, loadFlow, saveFlow, startFlow } from "./week-plan";
 import { backToInbox, markTop, nextTask, openWeekSession, otherDay, placeOn, setTime, settle, summary as weekSummary, timeStep } from "./week-session";
 import { answerFreeTime, freeTimeList, backToFreeTime } from "./free-time";
 import { laterToday } from "./followups";
@@ -317,9 +318,9 @@ export function getBot(): Bot | undefined {
   // /routine: his routine as Tony uses it. Plain code. He changes it by telling Tony ("I teach Mon–Fri 14–18").
   // "Show my rules": each with 🗑 (phase b).
   // /week: the guided weekly planning, one task at a time (Phase R). Plain code.
+  // /week: planning the week together, the same card as "replan my week" (10 Dec).
   tasks.command("week", async (ctx) => {
-    const view = await openWeekSession(new Date());
-    await sendMarkdown(bot, ctx.chat.id, view.text, { keyboard: view.rows.length ? keyboardOf(view.rows) : undefined });
+    await openPlanning(ctx.chat.id);
   });
 
   // /review: the talk about the week, whenever he wants it (Phase U). Sundays it starts by itself.
@@ -705,6 +706,13 @@ export function getBot(): Bot | undefined {
 
     // Tony's slot for a day he named ("sl:..."): ✓ takes it, a time he picks is his, ✏️ shows the free ones. Plain code.
     // The guided weekly planning ("wk:…", Phase R): every step in plain code, one message redrawn at each.
+    // [🗓 Plan week] on the pinned list (and the Sunday talk's [🗓 Plan next week]): planning the week together (10 Dec).
+    if (payload === "wk:open") {
+      await ctx.answerCallbackQuery({ text: "Planning the week, sir." }).catch(() => undefined);
+      if (chatId !== undefined) await openPlanning(chatId);
+      return;
+    }
+
     if (payload.startsWith("wk:")) {
       const [, action, id, day] = payload.split(":");
       await ctx.answerCallbackQuery().catch(() => undefined);
@@ -1105,8 +1113,41 @@ export function getBot(): Bot | undefined {
     // "✓ Done for now" on the week card: the talk ends and the card folds into the week's summary. Plain code.
     if (payload === "wt:end") {
       await ctx.answerCallbackQuery({ text: "Week set, sir." }).catch(() => undefined);
-      const card = await endWeekTalk();
-      if (chatId !== undefined) await foldTalkCard(chatId, card ?? tapped?.message_id ?? 0);
+      const ended = await flowAction("end", undefined);
+      if (ended.flow && chatId !== undefined) await drawFlowCard(chatId, undefined, tapped?.message_id);
+      else {
+        await endWeekTalk();
+        await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => undefined);
+      }
+      return;
+    }
+
+    // The week planning card's buttons ("wp:<action>[:…]", 10 Dec): each step in plain code, then the card is redrawn.
+    if (payload.startsWith("wp:")) {
+      const [, action, ...rest] = payload.split(":");
+      const flow = await loadFlow();
+      if (!flow || (tapped && flow.card !== undefined && flow.card !== tapped.message_id)) {
+        await ctx.answerCallbackQuery({ text: "This planning has ended, sir." }).catch(() => undefined);
+        await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => undefined);
+        return;
+      }
+      if (action === "mind") {
+        await ctx.answerCallbackQuery({ text: "Tell me, sir." }).catch(() => undefined);
+        await updateSettings({ pending_note: `In the week planning (step 1) he is about to say what is on his mind as a priority this week: add it with week_goal (week ${flow.week}) and say at most one short line.`, pending_note_at: new Date().toISOString() });
+        return;
+      }
+      if (action === "other") {
+        const group = flow.groups?.[flow.group ?? 0];
+        await ctx.answerCallbackQuery({ text: "Say the day and time, sir." }).catch(() => undefined);
+        await updateSettings({ pending_note: `In the week planning he wants another time for "${group?.name ?? "this group"}": his next message is the day and time. Call week_plan place with at, and say at most one short line.`, pending_note_at: new Date().toISOString() });
+        return;
+      }
+      // Grouping last week's tasks asks the model, so the spinner stops first.
+      if (action === "next" && flow.stage === "priorities") await ctx.answerCallbackQuery({ text: "Looking at last week…" }).catch(() => undefined);
+      const result = await flowAction(action, rest.join(":") || undefined);
+      if (!(action === "next" && flow.stage === "priorities")) await ctx.answerCallbackQuery(result.toast ? { text: result.toast.slice(0, 190) } : undefined).catch(() => undefined);
+      await logEvent("week_plan", { action, arg: rest.join(":") || null, stage: result.flow?.stage ?? null });
+      if (chatId !== undefined) await drawFlowCard(chatId, undefined, tapped?.message_id);
       return;
     }
 
@@ -1117,7 +1158,7 @@ export function getBot(): Bot | undefined {
       const { pending_choices: pending } = await getSettings();
       await ctx.answerCallbackQuery(pick === "other" ? { text: "Tell me in your words, sir." } : undefined).catch(() => undefined);
       // On the week card, the buttons stay until the card is redrawn with the next question.
-      const onCard = tapped !== undefined && (await liveTalk().catch(() => undefined))?.card === tapped.message_id;
+      const onCard = tapped !== undefined && (await loadFlow().catch(() => undefined))?.card === tapped.message_id;
       if (!onCard) await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => undefined);
       if (pick === "other") {
         await updateSettings({ pending_note: `You asked him: "${pending?.question ?? "your last question"}". He will answer in his own words; his next message is that answer.`, pending_note_at: new Date().toISOString() });
@@ -1564,16 +1605,18 @@ export function getBot(): Bot | undefined {
   };
 
   /**
-   * The week card, drawn from the database each time (10 Dec): redrawn in place when it is still the latest of
-   * Tony's messages, posted again at the bottom (and the old one removed) when something came after it.
+   * The week planning card (10 Dec), drawn for the step it is at: redrawn in place while it is still the latest of
+   * Tony's messages, posted again at the bottom (the old one removed) when something came after it. Finished, it
+   * stays as the week's summary and the planning closes.
    */
-  const drawTalkCard = async (chatId: number, view: CardView, answers: string[], existing?: number, openingQuestion?: string) => {
-    const card = await weekCard(new Date(), { ...view, question: view.question ?? openingQuestion });
-    const asked = card.question;
-    const choices = answers.length ? answers : card.options;
-    const keyboard = asked && choices.length ? questionKeyboard(choices, (keys) => keys.row().text("✓ Done for now", "wt:end")) : new InlineKeyboard().text("✓ Done for now", "wt:end");
-    await updateSettings({ pending_choices: asked && choices.length ? { question: asked, options: choices } : null }).catch(() => undefined);
-    const shown = boldTimes(card.markdown);
+  const drawFlowCard = async (chatId: number, say?: string, existing?: number) => {
+    const flow = await loadFlow();
+    if (!flow) return;
+    // An outcome's receipt is already on the card, as its chosen priorities.
+    const words = (say ?? "").split("\n").filter((line) => line.trim() && !/Outcome added/i.test(line)).join(" ").replace(/\*\*/g, "").trim();
+    const view = await flowView(flow, new Date(), words || undefined);
+    const keyboard = view.rows.length ? keyboardOf(view.rows) : undefined;
+    const shown = boldTimes(view.markdown);
     const ticks = hasTaskList(shown) ? withTicks(shown, await openTaskTitles()) : undefined;
     const markdown = ticks?.markdown ?? shown;
     const fallback = ticks?.ticked.length ? withoutTicks(markdown) : undefined;
@@ -1585,15 +1628,20 @@ export function getBot(): Bot | undefined {
       await track(id, "plan");
       if (existing !== undefined) await deleteNow(bot, chatId, existing);
     }
-    await setTalkCard(id!);
     if (ticks?.ticked.length) await logEvent("list_reply", { message_id: id, markdown });
+    if (flow.stage === "done") await endWeekTalk();
+    else {
+      const latest = await loadFlow();
+      if (latest) await saveFlow({ ...latest, card: id });
+    }
   };
 
-  /** The talk is over: its card shows the week as set, with no buttons. */
-  const foldTalkCard = async (chatId: number, cardId: number) => {
-    const card = await weekCard(new Date(), { ended: true });
-    await editMarkdown(bot, chatId, cardId, boldTimes(card.markdown));
-    await updateSettings({ pending_choices: null }).catch(() => undefined);
+  /** Planning the week from a button or /week: a new card at step 1; an earlier card goes. */
+  const openPlanning = async (chatId: number) => {
+    const earlier = (await loadFlow().catch(() => undefined))?.card;
+    await startFlow(new Date());
+    await drawFlowCard(chatId);
+    if (earlier) await deleteNow(bot, chatId, earlier);
   };
 
   /** Shows what the brain did for one request: the reply, its buttons, a plan or a question. */
@@ -1640,11 +1688,9 @@ export function getBot(): Bot | undefined {
       }
       if (choices && ctx.chat) {
         // During the week talk the question goes into its card, like every other turn of the talk.
-        const talking = await liveTalk().catch(() => undefined);
-        if (talking) {
-          const lines = choices.question.trim().split("\n");
-          const asked = lines.pop()!.replace(/\*\*/g, "").trim();
-          await drawTalkCard(ctx.chat.id, { say: lines.join("\n").trim() || undefined, question: asked }, choices.options, talking.card);
+        const planning = await loadFlow().catch(() => undefined);
+        if (planning) {
+          await drawFlowCard(ctx.chat.id, choices.question, planning.card);
           return { reply, confirmed: false, completed: false };
         }
         // A question with guessable answers arrives as buttons, plus a way to say something else.
@@ -1665,27 +1711,19 @@ export function getBot(): Bot | undefined {
         return { reply: view.text, confirmed: false, completed: false };
       }
       const confirmed = tools.some((tool) => MUTATING.includes(tool));
-      // The week talk ended this turn: its card folds into the week's summary; Tony's few words, if any, go with it.
-      if (thought.talkEnded !== undefined && ctx.chat) {
-        await foldTalkCard(ctx.chat.id, thought.talkEnded);
-        // A sign-off line adds nothing to the summary; an answer to something else, or a change, is still sent.
-        const lines = (thought.replyBody ?? "").split("\n").filter((line) => line.trim()).length;
-        if (!thought.question && !thought.changed?.length && lines <= 1) return { reply, confirmed: false, completed: false };
-      }
-      // While the week talk is on, Tony's words go into its card, redrawn in place: nothing new is posted (10 Dec:
-      // "one message that updates in place"). Anything with buttons of its own (a time to pick, a proposal) is
-      // still its own message.
-      const live = ctx.chat && !thought.talk ? await liveTalk().catch(() => undefined) : undefined;
+      // While the week planning is open, Tony's words go into its card, redrawn in place: nothing new is posted
+      // (10 Dec: "one message that updates in place"). Anything with buttons of its own (a time to pick, a
+      // proposal) is still its own message.
+      const live = ctx.chat && !thought.talk ? await loadFlow().catch(() => undefined) : undefined;
       const plainTurn = !thought.slot && !thought.proposal && !thought.areaAsk && !clash && !thought.libraryChoices?.length && !thought.showRules && !(offerIds?.length) && !thought.sendItems?.length && !thought.askComplete && !options.link;
-      // A talk begun before the card existed gets its card now.
       if (live && plainTurn && ctx.chat) {
-        await drawTalkCard(ctx.chat.id, { say: thought.replyBody ?? reply, question: thought.question?.text }, thought.question?.options ?? [], live.card);
+        await drawFlowCard(ctx.chat.id, thought.replyBody ?? reply, live.card);
         return { reply, confirmed, completed: tools.includes("complete_task") };
       }
-      // The week talk begins: its card, its likely answers as buttons; any earlier card goes.
+      // The planning begins: its card at step 1; an earlier card goes.
       if (thought.talk && ctx.chat) {
-        const earlier = (await liveTalk().catch(() => undefined))?.card;
-        await drawTalkCard(ctx.chat.id, {}, thought.talk.options, undefined, thought.talk.question);
+        const earlier = (await loadFlow().catch(() => undefined))?.card;
+        await drawFlowCard(ctx.chat.id);
         if (earlier) await deleteNow(bot, ctx.chat.id, earlier);
         return { reply, confirmed: false, completed: false };
       }

@@ -16,7 +16,7 @@ export const estimateTokens = (...parts: unknown[]) => Math.ceil(parts.reduce<nu
 /** What the whole request may weigh by this estimate. Real counts run about 20% higher (7 Dec: 16,800 real against about 14,000 estimated), and the answer's own allowance counts too, so 5,000 here is about 6,000 real + 1,000 for the answer, inside the 8,000 minute. */
 export const LITE_BUDGET_TOKENS = 5_000;
 
-const CORE_TOOLS = ["add_task", "update_task", "complete_task", "list_tasks", "set_reminder", "subtask", "remember", "big3", "week_goal", "week_talk", "cycle", "ask", "undo"];
+const CORE_TOOLS = ["add_task", "update_task", "complete_task", "list_tasks", "set_reminder", "subtask", "remember", "big3", "week_goal", "week_talk", "week_plan", "cycle", "ask", "undo"];
 
 const LITE_RULES = `You are Tony: Behruzbek's sharp, warm, witty companion and task manager. Speak English, short and plain. Call him "sir" now and then, not in every reply.
 You are running on a small backup brain, so keep to the essentials.
