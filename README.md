@@ -37,6 +37,36 @@ Spec: [docs/SPEC.md](docs/SPEC.md).
 | I | Smart inbox: a new thing with no day gets the first day that is not full (7 tasks) at its best free time, one tap to set ([📅 Later day] [✏️ Other time] [📥 Inbox]); the evening poll keeps its day after midnight and sends overflow to the next free day; a yes to Tony's question runs it, several proposals are one ✓; videos are read (cover frame and speech); kept files named in reminders; "forget this file" works | Live, awaiting your check |
 | H | Habits and organizing: habits you choose with streaks (/habits, reminders, the board, Sunday's week), plans' progress, tags (#content), the Plan board (Today · This week · Someday); a short call inside a long block is not a clash | Live, awaiting your check |
 | M | App: bright Apple-style theme, pictures, motion; Today as List or Week (seven days side by side, each a short list), the list in three boxes (Urgent, Important, Small tasks) | Awaiting his check |
+| 2.1 | Tony 2.0, phase 1: the game engine in Telegram. Seven categories, points and Strict losses, one level 1–100 that never drops (rings at 10, 30, 60) and a level per category, prayers and sleep taps, spending in so'm, the 23:00 night report, `/level`. Plan: [Tony 2.0 plan](https://claude.ai/artifact/Hc2hWgfeWziicy3TQ6enGM) | Built; goes live once migration `0038_game.sql` is applied, then runs a week before the numbers are tuned |
+
+## The game (Tony 2.0, phase 1)
+
+His days are a game he can't fake. Every gain and loss is one row in `xp_events`, written once under a key that
+names what happened, with the reason that shows in his log. The rules and numbers live in
+`src/lib/game-rules.ts` (pure, tested); `src/lib/game.ts` reads and writes the database.
+
+- **Season 1** starts the first minute the database has migration `0038_game.sql`: Level 1, and nothing from
+  before that moment counts against him.
+- **Categories:** Discipline, Body, Mind, Work, Finance, Sleep, Faith. A task feeds the category of its area
+  (Content creation, Teaching and Business are Work; IELTS and Personal development are Mind; Health is Body;
+  prayers are Faith), else the words in its title; plain errands feed Discipline.
+- **Earned as it happens:** a task done (10 for 15 minutes up to 60 for two hours; urgent ×1.5, important ×1.2;
+  streaks ×1.1/×1.25/×1.5; half on a later day; 5 at most when added and ticked within 10 minutes; after 300 in a
+  category in a day, a quarter); the main priority +25; tomorrow's Big 3 chosen by 23:00 +20; the week planned by
+  Monday 12:00 +80; each prayer marked before the next one +10, all five +20; Going to bed / I'm up on time +15;
+  the day's first expense +5.
+- **Lost:** a skip costs what the task would have earned; a move after its time or a second move −5; a reminder
+  unanswered for two hours −5; a prayer not marked by the next one −15; a late sleep tap −10 for each half hour
+  (no tap −10).
+- **23:00 settlement and night report:** missed tasks (their points and −10 Discipline), a clean day +30,
+  tomorrow not planned −40, two days without spending logged −10, three days with nothing in Body, Mind or Work
+  −20; then the night report (the day by category, every loss with its reason) with [Going to bed].
+- **Levels:** the overall level never goes backwards (losses show as points below its floor); category levels
+  can fall, and a fall is announced. A new level is one quiet line; rings at 10, 30 and 60 come with a picture
+  of the core (`public/core/`).
+- **Where he sees it:** a line on the pinned Today list (level, today's points; yesterday's change in the
+  morning), [Going to bed] from 21:00 and [I'm up] from 04:00 on the list until tapped (`/bed`, `/up` typed
+  work too), `/level`, and "spent 45k on taxi" (the `expense` tool).
 
 ## Phase 1 setup (about 10 minutes, all doable on a phone)
 

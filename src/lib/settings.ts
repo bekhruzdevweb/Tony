@@ -1,5 +1,6 @@
 import "server-only";
 import { requireDb } from "./db";
+import type { GameState } from "./game-rules";
 
 export type Settings = {
   timezone: string;
@@ -32,6 +33,8 @@ export type Settings = {
   /** After [✏️ Other time]: the task waiting for the time he types next (migration 0023); after [🧩 Steps], for its steps. */
   pending_slot?: { task_id: number; day?: string; steps?: boolean } | null;
   pending_slot_at?: string | null;
+  /** The game (Tony 2.0, migration 0038): null until it starts; absent before the migration. */
+  game?: GameState | null;
 };
 
 /** How long a tapped [✏️ Other time] waits for the time he types. */

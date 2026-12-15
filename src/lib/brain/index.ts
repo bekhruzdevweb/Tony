@@ -13,6 +13,7 @@ import { cycleForPrompt } from "../cycle";
 import { weekTalkForPrompt } from "../week-review";
 import { getSettings } from "../settings";
 import { big3ForPrompt } from "../big3";
+import { gameForPrompt } from "../game";
 import type { Interval, SlotOption } from "../routine-rules";
 import { attachmentCounts } from "../media";
 import { habitsForPrompt } from "../coach";
@@ -123,6 +124,7 @@ async function loadContext(input: { message?: string; rejected?: string[]; now?:
     references: await referencesForPrompt().catch(() => undefined),
     weekGoals: await weekGoalsForPrompt(input.now ?? new Date()).catch(() => undefined),
     big3: await big3ForPrompt(input.now ?? new Date()).catch(() => undefined),
+    game: await gameForPrompt(input.now ?? new Date()).catch(() => undefined),
     cycle: await cycleForPrompt(input.now ?? new Date()).catch(() => undefined),
     review: await weekTalkForPrompt(input.now ?? new Date()).catch(() => undefined),
   };

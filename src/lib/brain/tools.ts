@@ -31,6 +31,8 @@ import { addSubtasks, allDone, findSubtask, progress, removeSubtask, setSubtaskD
 import { normalTag, normalTags, prefixTag, tagsFor } from "../tags";
 import { namesDay } from "./checks";
 import { habitFor, isHabit, streakLine } from "../habits";
+import { logExpense, onMove, spending } from "../game";
+import { EXPENSE_CATEGORIES, EXPENSE_NAMES, som } from "../game-rules";
 
 const TIME = "YYYY-MM-DDTHH:MM";
 /** What Tony says as himself with the action, shown above the receipt Tony's code adds (Phase 2): one model call, his own words kept. */
@@ -289,6 +291,20 @@ export const TOOLS: ToolDefinition[] = [
     "He wants something he just did taken back: a tap or a change made by mistake (\"I misclicked\", \"I ticked those by accident\", \"wrong button\", \"bring it back, I didn't finish it\"), in any language. Tony shows his last changes, newest first, each with ↩: one tap puts that one back. Your reply: a few words, e.g. \"No problem, sir. Tap ↩ on each one to bring it back.\" Never tell him to type a command, and never reopen a finished task yourself.",
     { reply },
     [],
+  ),
+  // His spending (Tony 2.0): logged in so'm, by category; it feeds Finance in the game.
+  tool(
+    "expense",
+    "His spending, in so'm. log: one expense he tells you about (\"spent 45k on taxi\", \"lunch 60 000\", \"paid 300k for Instagram ads\"): amount as a whole number of so'm (45k = 45000, 1.2 mln = 1200000), category food, transport, content (content and ads), family or other, note in his words (what it was for), day YYYY-MM-DD only when it was not today. Several in one message: one call each. \"I spent nothing today\": log with amount 0, category other, note \"nothing spent\". summary: what he spent today, this week and this month (\"how much did I spend?\"). Never invent an amount.",
+    {
+      action: { type: "string", enum: ["log", "summary"] },
+      amount: { type: "integer", description: "log: so'm" },
+      category: { type: "string", enum: [...EXPENSE_CATEGORIES] },
+      note: { type: "string" },
+      day: { type: "string", description: "YYYY-MM-DD, only when it was not today" },
+      reply,
+    },
+    ["action"],
   ),
   tool(
     "ask",
@@ -621,8 +637,8 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       if (status && !["todo", "dropped", "skipped"].includes(status)) return fail("status must be todo, dropped or skipped");
       if (status === "skipped" && Object.keys(patch).length === 0) {
         // Skipping a repeating task moves it to its next date instead of closing it.
-        const { nextLabel } = await finishTask(task, "skipped", now);
-        return { ok: true, task_id: task.id, task: task.title, status: nextLabel ? `skipped; next one ${nextLabel}` : "skipped" };
+        const { nextLabel, xp } = await finishTask(task, "skipped", now);
+        return { ok: true, task_id: task.id, task: task.title, status: nextLabel ? `skipped; next one ${nextLabel}` : "skipped", ...(xp ? { points: xp.label } : {}) };
       }
       if (status === "dropped" || status === "skipped") {
         patch.status = status;
@@ -649,6 +665,8 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       }
       if (Object.keys(patch).length === 0) return fail("nothing to change");
 
+      // The game (Tony 2.0): he moved it, in his own words; counted from the task as it was.
+      if (fields.dueAt && task.due_at && Math.abs(new Date(task.due_at).getTime() - fields.dueAt.getTime()) >= 60_000) await onMove(task, now);
       const { data, error } = await db.from("tasks").update(patch).eq("id", task.id).select().single();
       check("update_task", error);
       const updated = data as Task;
@@ -676,7 +694,7 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       const task = await loadTask(args.id);
       if (!task) return fail(`no task #${args.id}`);
       if (task.status === "done") return { ok: true, task_id: task.id, note: "it was already done", task: task.title };
-      const { nextLabel } = await finishTask(task, "done", now);
+      const { nextLabel, xp } = await finishTask(task, "done", now);
       const habit = isHabit(task) ? await habitFor(task.id, now) : undefined;
       return {
         ok: true,
@@ -684,6 +702,8 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
         task: task.title,
         ...(nextLabel ? { repeats: `it comes round again ${nextLabel}` } : {}),
         ...(habit ? { streak: streakLine(habit) } : {}),
+        // The game: what it earned. Mention it only in a few words, if at all.
+        ...(xp ? { points: xp.label } : {}),
       };
     }
 
@@ -1113,6 +1133,28 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       if (!Number.isFinite(id)) return fail("id is required (the number after #c in the list)");
       const ok = args.action === "done" ? await setCycleGoalDone(id, true) : args.action === "remove" ? await removeCycleGoal(id) : false;
       return ok ? { ok: true, goal_id: id, [args.action === "done" ? "done" : "removed"]: true } : fail(`no goal #c${id}`);
+    }
+
+    // His spending (Tony 2.0): "spent 45k on taxi", "how much have I spent this week?".
+    case "expense": {
+      if (args.action === "summary") {
+        const spent = await spending(now);
+        const by = Object.entries(spent.byCategory).filter(([, amount]) => amount > 0).map(([category, amount]) => `${EXPENSE_NAMES[category as keyof typeof EXPENSE_NAMES]} ${som(amount)}`);
+        return { ok: true, today: som(spent.today), this_week: som(spent.week), this_month: som(spent.month), month_by_category: by.join(", ") || "nothing yet", latest: spent.recent.map((row) => `${row.spent_on} ${som(row.amount)} ${row.note ?? EXPENSE_NAMES[row.category]}`) };
+      }
+      const amount = typeof args.amount === "number" ? args.amount : Number(args.amount);
+      if (!Number.isFinite(amount) || amount < 0) return fail("amount is required: so'm as a whole number (45k is 45000)");
+      const logged = await logExpense({ amount, category: String(args.category ?? "other"), note: typeof args.note === "string" ? args.note : null, day: typeof args.day === "string" ? args.day : null }, now);
+      if (!logged.ok) return fail(logged.error);
+      return {
+        ok: true,
+        logged: som(amount),
+        day: logged.day,
+        spent_today: som(logged.today),
+        spent_this_month: som(logged.month),
+        ...(logged.xp ? { points: logged.xp.label } : {}),
+        note: "Confirm in one short line with the amount, e.g. \"Noted, sir: 45,000 so'm on taxi.\"",
+      };
     }
 
     case "ask": {

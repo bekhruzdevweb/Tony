@@ -4,6 +4,7 @@ import { getBot } from "@/lib/bot";
 import { runBriefs } from "@/lib/briefs";
 import { runCoach } from "@/lib/coach";
 import { ensurePrayers } from "@/lib/prayer";
+import { runGame } from "@/lib/game";
 import { moveNoteListsOnce } from "@/lib/subtasks";
 import { runSelfTestJob, runSmartJobs } from "@/lib/smart-jobs";
 import { budgetLeft } from "@/lib/safety";
@@ -56,6 +57,8 @@ export async function POST(request: Request) {
     await moveNoteListsOnce().catch((error) => console.error("Moving note lists failed:", error));
     // Prayer times: once a day from 00:05 (a failed fetch is tried again next minute).
     await ensurePrayers().catch((error) => console.error("Prayer times failed:", error));
+    // The game (Tony 2.0): missed prayers and reminders, the 23:00 settlement and night report, level changes.
+    await runGame(bot, chatId, new Date()).catch((error) => console.error("Game failed:", error));
     // A reminder, a brief or a rolled-over task may have changed today's list.
     await refreshBoard(bot, chatId);
     // Once an hour, forget update ids too old for Telegram to resend.

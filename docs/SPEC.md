@@ -252,6 +252,14 @@ Memory is kept in three layers, in the database (migration `0026_memory_layers.s
 - **Sunday review, 21:30:** the model reads the week and month notes against what he said that week (his own words only). What held moves up a layer, what went stale is dropped, the rest is kept; always notes are never touched. Rails in code: a week note moves up only after 3 days, a month note after 3 weeks; nothing confirmed in the last day is dropped. If the model cannot be reached, plain rules decide. He gets a three-line summary (learned, moved up, dropped) with ↩ to keep what was dropped and 🧠 to open /memory. The review runs even in quiet hours; only the summary waits for the day's message budget.
 - **/memory** shows the three layers (this week, this month, always), goals 🎯 and fading notes marked, each with 🗑. Settings in the app shows each note's layer.
 
+### Tony 2.0: life as a game (added by the owner, 16 Dec)
+
+The full plan, with every decision, the point tables and the build phases, is the doc
+[Tony 2.0 plan: life as a game](https://claude.ai/artifact/Hc2hWgfeWziicy3TQ6enGM); the screens are on the
+canvas [Tony 2.0 screens](https://claude.ai/artifact/8AmVF92k6B9z92rdd57eBw). Phases, each waiting for his OK:
+0 mockups (done), 1 the game engine in Telegram (README, "The game"), 2 the new white look and Today, 3 Growth,
+4 Week, 5 Tony in the app, 6 Money, 7 finishing.
+
 ## Later versions and open questions
 
 Muse-style powers arrive after v1 runs reliably for a month.

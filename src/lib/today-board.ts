@@ -8,6 +8,7 @@ import { esc, i } from "./html";
 import { splitToday } from "./today";
 import { progress, subtasksFor } from "./subtasks";
 import { finishTask } from "./recurrence";
+import { boardGame, revokeDone } from "./game";
 import { scheduleReminder } from "./reminders";
 import { getSettings, updateSettings } from "./settings";
 import { clockOf, inDayOrder, OPEN_STATUSES, type Task } from "./tasks";
@@ -155,12 +156,16 @@ export async function boardView(day: Date): Promise<Board> {
   const briefAt = /^(\d{1,2}):(\d{2})/.exec(String(settings.brief_morning ?? ""));
   const minuteNow = minuteOfDay(new Date());
   const morning = minuteNow >= (briefAt ? Number(briefAt[1]) * 60 + Number(briefAt[2]) : 8 * 60) && minuteNow < 12 * 60;
-  const [goalRows, cycleLine, coach, inboxCount] = await Promise.all([
+  const [goalRows, cycleLine, coach, inboxCount, game] = await Promise.all([
     db.from("memory").select("id, fact, layer, goal, mentions, confirmed_at, created_at").eq("goal", true).then((result) => (result.data ?? []) as Parameters<typeof currentGoals>[0], () => [] as Parameters<typeof currentGoals>[0]),
     cycleMorningLine(day).catch(() => undefined),
     morning ? coachForBrief(day) : Promise.resolve({} as { line?: string }),
     db.from("tasks").select("id", { count: "exact", head: true }).eq("status", "inbox").then((result) => result.count ?? 0, () => 0),
+    // The game (Tony 2.0): his level and today's points, yesterday's change in the morning, and the sleep button.
+    boardGame(new Date()),
   ]);
+  const morningGame = morning ? game?.morning : undefined;
+  const sleepButton = game?.button ? { text: game.button === "bed" ? "Going to bed" : "I'm up", data: `gm:${game.button}` } : undefined;
   const mains = [...carried, ...timed].filter((task) => task.main_priority);
   const mainLine = mains.length ? `⭐ Main priorit${mains.length > 1 ? "ies" : "y"}: ${mains.map((task) => task.title).join(" · ")}` : undefined;
   const clashLines = clashLinesFor(timed.filter((task) => !task.anytime && task.due_at)).map((line) => `⚠️ ${line}`);
@@ -176,7 +181,7 @@ export async function boardView(day: Date): Promise<Board> {
   const dayTotal = timed.length + done.length;
   const counted = `${done.length}/${dayTotal} done${carried.length ? ` · ${carried.length} overdue` : ""}`;
   const status = `Today · ${counted}`;
-  const html = [`<b>📋 ${esc(shortDay(day))}</b>`, i(counted), ...(morning || focusText || headerLines.length ? ["", [morning ? "Good morning, sir." : undefined, focusText ? `🎯 Focus: ${focusText}` : undefined, ...headerLines].filter(Boolean).map((line) => esc(line!)).join("\n")] : []), "", total === 0 ? "Nothing is due today, sir." : lines.join("\n"), ...(footerLines.length ? ["", footerLines.map(esc).join("\n")] : [])].join("\n");
+  const html = [`<b>📋 ${esc(shortDay(day))}</b>`, i(counted), ...(game ? [i(game.line)] : []), ...(morning || focusText || headerLines.length ? ["", [morning ? "Good morning, sir." : undefined, morningGame, focusText ? `🎯 Focus: ${focusText}` : undefined, ...headerLines].filter(Boolean).map((line) => esc(line!)).join("\n")] : []), "", total === 0 ? "Nothing is due today, sir." : lines.join("\n"), ...(footerLines.length ? ["", footerLines.map(esc).join("\n")] : [])].join("\n");
 
   // One full-width button per open task, in the same order as the list; its open parts follow it, indented.
   const keyboard = new InlineKeyboard();
@@ -193,6 +198,7 @@ export async function boardView(day: Date): Promise<Board> {
   ]).slice(0, MAX_BUTTONS);
   for (const button of plainButtons) keyboard.text(button.text, button.data).row();
   if (carried.length) keyboard.text("📅 Overdue → tomorrow", "td:all").row();
+  if (sleepButton) keyboard.text(sleepButton.text, sleepButton.data).row();
   // Telegram has no long-press menu on a message, so adding lives in a last row of its own.
   keyboard.text("➕ Add", "td:add");
   // The guided weekly planning, one tap away (26 Nov).
@@ -258,7 +264,7 @@ export async function boardView(day: Date): Promise<Board> {
   // The morning's lines (the greeting, his focus, the 12 weeks, the main priority) are Tony speaking: one quote,
   // so they read as one block rather than four loose lines.
   const morningLines: RichBlock[] = [
-    ...(morning ? [{ type: "paragraph", text: "Good morning, sir." } as RichBlock] : []),
+    ...(morning ? [{ type: "paragraph", text: morningGame ? `Good morning, sir. ${morningGame}` : "Good morning, sir." } as RichBlock] : []),
     ...(focusText ? [{ type: "paragraph", text: ["🎯 ", { type: "bold", text: "Focus" }, `: ${focusText}`] as RichText } as RichBlock] : []),
     ...(headerLines.length ? [{ type: "paragraph", text: headerLines.join("\n") } as RichBlock] : []),
   ];
@@ -266,9 +272,11 @@ export async function boardView(day: Date): Promise<Board> {
     blocks: [
       { type: "heading", size: 2, text: shortDay(day) },
       ...(dayTotal > 0 ? [{ type: "paragraph", text: [bar(done.length, dayTotal), "  ", { type: "italic", text: `${done.length}/${dayTotal} done` }] as RichText } as RichBlock] : []),
+      ...(game ? [{ type: "paragraph", text: [{ type: "italic", text: game.line }] as RichText } as RichBlock] : []),
       ...(morningLines.length ? [{ type: "blockquote", blocks: morningLines } as RichBlock] : []),
       ...sections,
       ...(footerLines.length ? [{ type: "paragraph", text: footerLines.join("\n") } as RichBlock] : []),
+      ...(sleepButton ? [{ type: "buttons", buttons: [{ text: sleepButton.text, callback_data: sleepButton.data }] } as RichBlock] : []),
       { type: "buttons", buttons: lastRow },
     ],
     skip_entity_detection: true,
@@ -395,6 +403,8 @@ export async function toggleFromBoard(taskId: number, now = new Date()): Promise
     const { error } = await db.from("tasks").update({ status: task.due_at ? "todo" : "inbox", completed_at: null }).eq("id", task.id);
     if (error) throw new Error(`toggleFromBoard: ${error.message}`);
     if (task.due_at && new Date(task.due_at).getTime() > now.getTime()) await scheduleReminder(task.id, new Date(task.due_at));
+    // Not done after all: its points go again.
+    await revokeDone(task.id, now);
     return "Back on the list, sir.";
   }
   if (!OPEN_STATUSES.includes(task.status)) return "That one is already settled, sir.";
@@ -402,6 +412,7 @@ export async function toggleFromBoard(taskId: number, now = new Date()): Promise
   if (task.completed_at && localDate(new Date(task.completed_at)) === localDate(now) && task.due_at && new Date(task.due_at).getTime() >= dayBounds(now).end.getTime()) {
     return "Already done today, sir. It comes round again on its next date.";
   }
-  const { nextLabel } = await finishTask(task, "done", now);
-  return nextLabel ? `Done. Next one ${nextLabel}.` : "Done, sir.";
+  const { nextLabel, xp } = await finishTask(task, "done", now);
+  const points = xp ? ` ${xp.label}.` : "";
+  return nextLabel ? `Done.${points} Next one ${nextLabel}.` : `Done, sir.${points}`;
 }

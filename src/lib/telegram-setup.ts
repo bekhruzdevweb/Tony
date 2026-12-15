@@ -18,6 +18,7 @@ export const COMMANDS = [
   { command: "rules", description: "Your rules (\"when X, do Y\"), to remove with a tap" },
   { command: "library", description: "Everything you saved: links, videos, photos" },
   { command: "freetime", description: "Your 🌙 Free Time list" },
+  { command: "level", description: "Your level, your categories and today's points" },
   { command: "habits", description: "Your habits this week, and your plans' progress" },
   { command: "backup", description: "Today's backup of your tasks, memory and library" },
   { command: "clean", description: "Clear the chat (keeps the pinned list)" },
@@ -44,7 +45,9 @@ export const HELP = [
   "",
   "• \"Plan my day\", \"plan the week\", \"schedule them yourself\": I propose times and you tap Apply.",
   "",
-  "/today (or /list)  /tomorrow  /plan  /inbox  /freetime  /habits  /rules  /routine  /undo  /memory  /backup  /prayer  /voice  /clean  /app  /help  /ping",
+  "• \"Spent 45k on taxi\": your spending, logged. /level: your level, categories and today's points.",
+  "",
+  "/today (or /list)  /tomorrow  /plan  /inbox  /freetime  /habits  /level  /rules  /routine  /undo  /memory  /backup  /prayer  /voice  /clean  /app  /help  /ping",
 ].join("\n");
 
 /** What Telegram should send Tony: messages, button taps, votes in his polls, and his 👎 reactions (phase e). */
@@ -71,7 +74,8 @@ export async function connectTelegram(bot: Bot, appUrl: string | null | undefine
 export const TODAY_ALIASES = ["checklist", "list"];
 
 /** Every command Tony answers, including the ones kept out of the menu. */
-const KNOWN_COMMANDS = [...COMMANDS.map((entry) => entry.command), ...TODAY_ALIASES, "start", "test"];
+// /bed and /up (the game's sleep taps, typed) are answered but kept out of the menu: the buttons do the job.
+const KNOWN_COMMANDS = [...COMMANDS.map((entry) => entry.command), ...TODAY_ALIASES, "start", "test", "bed", "up"];
 
 /** The command a message starts with ("today" for "/today@TonyBot now"), if Tony knows it. */
 export function knownCommand(text: string | undefined): string | undefined {

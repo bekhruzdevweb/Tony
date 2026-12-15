@@ -1,5 +1,6 @@
 import "server-only";
 import { requireDb } from "./db";
+import { onFinish, type Xp } from "./game";
 import { logHabit } from "./habits";
 import { scheduleReminder, settleReminders } from "./reminders";
 import { recordDone } from "./routine";
@@ -49,7 +50,7 @@ export async function finishTask(
   task: Task,
   how: "done" | "skipped",
   now = new Date(),
-): Promise<{ next?: Date; nextLabel?: string }> {
+): Promise<{ next?: Date; nextLabel?: string; xp?: Xp }> {
   const db = requireDb();
   const next = nextOccurrence(task, now);
   await settleReminders(task.id);
@@ -62,7 +63,9 @@ export async function finishTask(
     const patch = how === "done" ? { status: "done", completed_at: now.toISOString() } : { status: "skipped" };
     const { error } = await db.from("tasks").update(patch).eq("id", task.id);
     if (error) throw new Error(`finishTask: ${error.message}`);
-    return {};
+    // The game (Tony 2.0): points for it, or what a skip costs, worked out from the task as it was.
+    const xp = await onFinish(task, how, now);
+    return xp ? { xp } : {};
   }
 
   const { error } = await db
@@ -71,5 +74,6 @@ export async function finishTask(
     .eq("id", task.id);
   if (error) throw new Error(`finishTask: ${error.message}`);
   await scheduleReminder(task.id, next);
-  return { next, nextLabel: formatDue(next, now) };
+  const xp = await onFinish(task, how, now);
+  return { next, nextLabel: formatDue(next, now), ...(xp ? { xp } : {}) };
 }

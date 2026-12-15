@@ -29,6 +29,10 @@ export type MessageKind =
   | "cmd:habits"
   | "plan"
   | "voice"
+  // The game (Tony 2.0): the 23:00 night report, a level change, and /level.
+  | "game:report"
+  | "game:level"
+  | "cmd:level"
   // An apology, "I don't know that command", and the message that caused it.
   | "error";
 

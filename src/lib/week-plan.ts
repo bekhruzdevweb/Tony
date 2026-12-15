@@ -12,6 +12,7 @@ import { formatTime, localDate, parseLocalDateTime } from "./time";
 import { addWeekGoal, removeWeekGoal, type WeekGoal } from "./week-goals";
 import { buttonLabel, isUrgent, planningOrder, suggestPriorities, taskMinutes, upgradeFlow, type Clash, type Flow } from "./week-plan-rules";
 import { planningWeek, shiftDay } from "./week-rules";
+import { onWeekPlanned } from "./game";
 
 /**
  * Planning the week together (10 Dec): one card in the chat, three steps, every step a tap or his words (the
@@ -304,7 +305,10 @@ export async function flowAction(action: string, arg: string | undefined, now = 
         const { tasks, routines } = leftOver(await openTasks(), now);
         return save({ ...flow, stage: "left", items: planningOrder(tasks).map((task) => task.id), planned: {}, someday: [], skipped: [], routines: routines.map((task) => task.id) }, "Last week's unfinished");
       }
-      if (flow.stage === "left") return save(finished(flow), "Week set, sir.");
+      if (flow.stage === "left") {
+        await onWeekPlanned(now);
+        return save(finished(flow), "Week set, sir.");
+      }
       return { flow, toast: "" };
     }
     case "ask": {
@@ -360,8 +364,11 @@ export async function flowAction(action: string, arg: string | undefined, now = 
       for (const task of (data ?? []) as Task[]) if (OPEN_STATUSES.includes(task.status)) await finishTask(task, "skipped", now);
       return save({ ...flow, routinesMoved: true }, "Missed routines moved to their next time");
     }
-    case "end":
+    case "end": {
+      // The game (Tony 2.0): the week planned by Monday 12:00.
+      if (flow.stage !== "done") await onWeekPlanned(now);
       return save(finished(flow), "Week set, sir.");
+    }
     default:
       return { flow, toast: "" };
   }

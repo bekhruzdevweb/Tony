@@ -6,6 +6,7 @@ import { scheduleReminder, settleReminders } from "./reminders";
 import { ANYTIME_HOUR, OPEN_STATUSES, type Task } from "./tasks";
 import { b } from "./html";
 import { finishTask } from "./recurrence";
+import { onMove } from "./game";
 import { addMinutes, formatTime, formatWhen, hisTomorrow, localDate, parseLocalDateTime, TIMEZONE, toWholeMinute } from "./time";
 import { choicesFor, decideFor, recordSample, timeOnDay } from "./routine";
 import { habitFor, isHabit, streakLine } from "./habits";
@@ -122,13 +123,15 @@ export async function runAction(action: Action, taskId: number, arg: number | un
       return { text: "Excellent. Enjoy it, sir.", keyboard: doneKeyboard(task.id) };
 
     case "done": {
-      const { nextLabel } = await finishTask(task, "done", now);
-      if (task.kind === "prayer") return { text: "✓ Prayed.", keyboard: null };
+      const { nextLabel, xp } = await finishTask(task, "done", now);
+      // The game (Tony 2.0): what it earned, as a few quiet words ("+17 Mind").
+      const points = xp ? ` ${esc(xp.label)}.` : "";
+      if (task.kind === "prayer") return { text: `✓ Prayed.${points}`, keyboard: null };
       // A habit: its run, from the log, after this tick ("🔥 4 days in a row").
       const habit = isHabit(task) ? await habitFor(task.id, now) : undefined;
       const run = habit ? ` ${esc(streakLine(habit))}.` : "";
       return {
-        text: nextLabel ? `✓ Done, sir.${run} ${b(task.title)} comes round again ${b(nextLabel)}.` : `✓ Done, sir.${run} ${b(task.title)} is off the list.`,
+        text: nextLabel ? `✓ Done, sir.${run}${points} ${b(task.title)} comes round again ${b(nextLabel)}.` : `✓ Done, sir.${run}${points} ${b(task.title)} is off the list.`,
         keyboard: null,
       };
     }
@@ -139,6 +142,7 @@ export async function runAction(action: Action, taskId: number, arg: number | un
         const day = addMinutes(hisTomorrow(now), (offset - 1) * 24 * 60);
         const slot = task.due_at ? await timeOnDay(task, day, now) : await bestOn(task, day, now);
         if (!slot) continue;
+        await onMove(task, now);
         await updateTask(task.id, { due_at: slot.at.toISOString(), status: "todo", free_time: false });
         await scheduleReminder(task.id, slot.at);
         return { text: `✓ ${b(task.title)} → ${b(formatWhen(slot.at, now))}`, keyboard: null };
@@ -148,14 +152,16 @@ export async function runAction(action: Action, taskId: number, arg: number | un
 
     // "Someday": the 🌙 Free Time list, no date, no reminders.
     case "someday": {
+      await onMove(task, now);
       await updateTask(task.id, { due_at: null, status: "inbox", free_time: true });
       await settleReminders(task.id);
       return { text: `🌙 ${b(task.title)} is on your Free Time list: no date, no reminders.`, keyboard: null };
     }
 
     case "skip": {
-      const { nextLabel } = await finishTask(task, "skipped", now);
-      return { text: nextLabel ? `Skipped, sir. Next one ${b(nextLabel)}.` : "Skipped for today, sir.", keyboard: null };
+      const { nextLabel, xp } = await finishTask(task, "skipped", now);
+      const points = xp ? ` ${esc(xp.label)}.` : "";
+      return { text: nextLabel ? `Skipped, sir.${points} Next one ${b(nextLabel)}.` : `Skipped for today, sir.${points}`, keyboard: null };
     }
 
     case "drop":
@@ -177,6 +183,7 @@ export async function runAction(action: Action, taskId: number, arg: number | un
       const slot = await timeOnDay(task, day, now);
       const name = action === "today" ? "today" : "Saturday";
       if (!slot) return { text: `${name === "today" ? "Today" : "Saturday"} is full, sir; ${b(task.title)} stays where it is.`, keyboard: null };
+      await onMove(task, now);
       await updateTask(task.id, { due_at: slot.at.toISOString(), status: "todo" });
       await scheduleReminder(task.id, slot.at);
       return { text: `✓ ${b(task.title)} → ${b(formatWhen(slot.at, now))}`, keyboard: null };
@@ -193,6 +200,7 @@ export async function runAction(action: Action, taskId: number, arg: number | un
       if (at.getTime() <= now.getTime()) {
         return { text: "That time has already passed, sir.", keyboard: null };
       }
+      await onMove(task, now);
       await updateTask(task.id, { due_at: at.toISOString(), status: "todo" });
       await scheduleReminder(task.id, at);
       // He chose this time himself: Tony learns where this kind of task belongs.
@@ -207,12 +215,14 @@ export async function runAction(action: Action, taskId: number, arg: number | un
       // Anytime (Phase J): tomorrow, still with no time.
       if (task.anytime) {
         const at = parseLocalDateTime(`${localDate(hisTomorrow(now))}T${String(ANYTIME_HOUR).padStart(2, "0")}:00`)!;
+        await onMove(task, now);
         await updateTask(task.id, { due_at: at.toISOString(), status: "todo" });
         await scheduleReminder(task.id, at);
         return { text: `✓ ${b(task.title)} → ${b(`${formatWhen(at, now).replace(/, \d{2}:\d{2}$/, "")}, no time`)}`, keyboard: null };
       }
       const slot = await timeOnDay(task, hisTomorrow(now), now);
       if (!slot) return { text: `Tomorrow is full, sir; ${b(task.title)} stays where it is.`, keyboard: null };
+      await onMove(task, now);
       await updateTask(task.id, { due_at: slot.at.toISOString(), status: "todo" });
       await scheduleReminder(task.id, slot.at);
       return { text: `✓ ${b(task.title)} → ${b(formatWhen(slot.at, now))}`, keyboard: null };

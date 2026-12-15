@@ -1,6 +1,7 @@
 import "server-only";
 import { requireDb } from "./db";
 import { BIG3 } from "./big3-rules";
+import { onBig3 } from "./game";
 import { placeAnytime } from "./slots";
 import { OPEN_STATUSES, type Task } from "./tasks";
 import { localDate } from "./time";
@@ -23,6 +24,8 @@ export async function setBig3(id: number, day: string, now = new Date()): Promis
   }
   const { data, error } = await db.from("tasks").update({ big3_on: day }).eq("id", id).select().maybeSingle();
   if (error || !data) return { ok: false, error: "Could not choose it" };
+  // The game (Tony 2.0): tomorrow's three chosen before 23:00 is tomorrow planned.
+  await onBig3(day, now);
   return { ok: true, task: data as Task };
 }
 

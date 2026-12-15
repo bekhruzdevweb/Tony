@@ -39,11 +39,12 @@ import { requireDb } from "./db";
 import { refuseRepeats } from "./dedupe";
 import { logEvent } from "./events";
 import { env } from "./env";
-import { b, code, emphasise, plain } from "./html";
+import { b, code, emphasise, esc, plain } from "./html";
 import { askedToSend, asksForMedia, pointsAtMedia, loadMedia, mediaCaption, mediaLabel, mediaListForTask, saveMedia, sendMedia, sendTogether, type Media, sendTaskExample } from "./media";
 import { logMessage } from "./messages";
 import { handlePollAnswer } from "./polls";
 import { finishTask } from "./recurrence";
+import { statusHtml, tapSleep } from "./game";
 import { applyPlan, buildPlan, dismissPlan, loadPlan, notePlanMessage, planView, removePlanItem, shiftPlanItem } from "./planner";
 import { parseAction } from "./reminder-messages";
 import { addScheduledTask, otherReminderMessages, scheduleReminder, taskForReminderMessage, taskForTrackedMessage } from "./reminders";
@@ -299,6 +300,18 @@ export function getBot(): Bot | undefined {
     await showUndo(ctx.chat.id);
   });
 
+  // /level (Tony 2.0): the game: his level, the rings, each category with the week's change, the latest gains and losses.
+  tasks.command("level", async (ctx) => {
+    await retire({ kinds: ["cmd:level"] });
+    await say(ctx, await statusHtml(new Date()), { kind: "cmd:level", deleteAfter: hoursFromNow(CONFIRMATION_HOURS) });
+  });
+
+  // /bed and /up: the game's sleep taps, typed instead of tapped.
+  tasks.command(["bed", "up"], async (ctx) => {
+    const kind = /^\/bed/i.test(ctx.message?.text ?? "") ? "bed" : "up";
+    await say(ctx, esc(await tapSleep(kind)), { kind: "confirmation", deleteAfter: minutesFromNow(DONE_CONFIRMATION_MINUTES) });
+  });
+
   // /habits (Phase H): each habit's week and run, a ✓ for each still to do today, and the plans' progress. Plain code.
   tasks.command("habits", async (ctx) => {
     await retire({ kinds: ["cmd:habits"] });
@@ -475,6 +488,21 @@ export function getBot(): Bot | undefined {
         } else toast = await toggleFromBoard(Number(what));
       } finally {
         await ctx.answerCallbackQuery({ text: toast }).catch(() => undefined);
+      }
+      return;
+    }
+
+    // The game's sleep taps (Tony 2.0), on the board or the night report: Going to bed, I'm up. Plain code.
+    if (payload === "gm:bed" || payload === "gm:up") {
+      let toast = "My apologies, sir. That did not go through.";
+      try {
+        toast = await tapSleep(payload === "gm:bed" ? "bed" : "up");
+      } finally {
+        await ctx.answerCallbackQuery({ text: toast.slice(0, 190) }).catch(() => undefined);
+      }
+      // On the night report the button has done its job; the board redraws itself.
+      if (chatId !== undefined && tapped && (await trackedKind(tapped.message_id)) === "game:report") {
+        await bot.api.editMessageReplyMarkup(chatId, tapped.message_id, { reply_markup: { inline_keyboard: [] } }).catch(() => undefined);
       }
       return;
     }
