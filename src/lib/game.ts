@@ -10,6 +10,12 @@ import { addMinutes, dayBounds, formatTime, hisDate, localDate, minuteOfDay, par
 import * as R from "./game-rules";
 import type { Category, GameEvent, GameState, Totals } from "./game-rules";
 
+type RichMessage = Parameters<Bot["api"]["sendRichMessage"]>[1];
+type RichBlock = NonNullable<RichMessage["blocks"]>[number];
+type RichText = Extract<RichBlock, { type: "paragraph" }>["text"];
+const cell = (text: RichText | undefined, align: "left" | "center" | "right" = "left") => ({ ...(text === undefined || text === "" ? {} : { text }), align, valign: "middle" as const });
+const listOf = (lines: string[]) => ({ type: "list", items: lines.map((line) => ({ blocks: [{ type: "paragraph", text: line }] })) }) as RichBlock;
+
 /**
  * Tony 2.0's game engine (phase 1, 16 Dec), on top of the rules in game-rules.ts. Every gain and loss is a row in
  * xp_events written once under a key that names what happened; levels come from the sums. Taps and his words award
@@ -502,9 +508,11 @@ async function settleWeek(state: GameState, now: Date): Promise<void> {
 
 // ── What he sees ────────────────────────────────────────────────────────
 
-/** The night report, as Telegram HTML, with [Going to bed] until he has tapped it. */
-export async function nightReportView(state: GameState, now = new Date()): Promise<{ html: string; keyboard?: InlineKeyboard }> {
-  const day = localDate(now);
+/**
+ * The night report: the day's total and level, each category that moved, every loss with its reason, the gains
+ * folded away, and [Going to bed] until he has tapped it. A rich message, with Telegram HTML as the fallback.
+ */
+export async function nightReportView(state: GameState, now = new Date(), day = localDate(now)): Promise<{ rich: RichMessage; html: string; keyboard?: InlineKeyboard }> {
   const [events, all, before] = await Promise.all([eventsOf(day), totals(), totals(undefined, R.addDays(day, -1))]);
   const report = R.nightReport({ day, events, xp: R.totalOf(all), reached: state.level, levelsBefore: R.categoryLevels(before), levelsNow: R.categoryLevels(all) });
   const bedDone = await exists(`bed:${hisDate(now)}`);
@@ -516,13 +524,53 @@ export async function nightReportView(state: GameState, now = new Date()): Promi
     ...(report.losses.length ? ["", "<b>Lost</b>", ...report.losses.map(esc)] : []),
     ...(bedDone ? [] : ["", `Bed by ${esc(state.bed ?? R.BED_TARGET)}, sir.`]),
   ].join("\n");
-  return { html, keyboard: bedDone ? undefined : new InlineKeyboard().text("Going to bed", "gm:bed") };
+  const moved = R.CATEGORIES.map((category) => [category, events.filter((event) => event.category === category).reduce((sum, event) => sum + event.points, 0)] as const).filter(([, points]) => points !== 0);
+  const parts = R.levelParts(R.totalOf(all), state.level, 0);
+  const rich: RichMessage = {
+    blocks: [
+      { type: "heading", size: 2, text: report.title },
+      { type: "paragraph", text: [{ type: "bold", text: parts.label }, "  ", parts.bar, "  ", { type: "italic", text: parts.text.replace(/ · today .*$/, "") }] as RichText },
+      ...(moved.length
+        ? [{ type: "table", cells: moved.map(([category, points]) => [cell(R.CATEGORY_NAMES[category]), cell({ type: points < 0 ? "italic" : "bold", text: R.signed(points) }, "right")]), is_compact: true } as RichBlock]
+        : [{ type: "paragraph", text: "Nothing gained or lost yet." } as RichBlock]),
+      ...(report.lines.length > 2 ? [{ type: "paragraph", text: report.lines[2] } as RichBlock] : []),
+      ...(report.losses.length ? [{ type: "details", summary: `Lost · ${report.losses.length}`, blocks: [listOf(report.losses)], is_open: true } as RichBlock] : []),
+      ...(report.gains.length ? [{ type: "details", summary: `Gained · ${report.gains.length}`, blocks: [listOf(report.gains)] } as RichBlock] : []),
+      ...(bedDone ? [] : [{ type: "paragraph", text: `Bed by ${state.bed ?? R.BED_TARGET}, sir.` } as RichBlock, { type: "buttons", buttons: [{ text: "Going to bed", callback_data: "gm:bed" }] } as RichBlock]),
+    ],
+    skip_entity_detection: true,
+  };
+  return { rich, html, keyboard: bedDone ? undefined : new InlineKeyboard().text("Going to bed", "gm:bed") };
+}
+
+/** A rich message, or its HTML copy when Telegram refuses the rich form. */
+async function sendRichOr(bot: Bot, chatId: number, view: { rich?: RichMessage; html: string; keyboard?: InlineKeyboard }): Promise<number> {
+  if (view.rich) {
+    try {
+      return (await bot.api.sendRichMessage(chatId, view.rich, { disable_notification: true })).message_id;
+    } catch (error) {
+      console.error("Game: a rich message was refused; sending HTML:", error);
+    }
+  }
+  return sendHtml(bot, chatId, view.html, { keyboard: view.keyboard, silent: true });
+}
+
+/** After Going to bed on the night report: the report again, without the button. Never throws. */
+export async function redrawNightReport(bot: Bot, chatId: number, messageId: number, now = new Date()): Promise<void> {
+  try {
+    const state = await gameState();
+    if (!state) return;
+    const view = await nightReportView(state, now, hisDate(now));
+    await bot.api.editMessageText(chatId, messageId, view.rich).catch(() => bot.api.editMessageText(chatId, messageId, view.html, { parse_mode: "HTML" }));
+  } catch (error) {
+    console.error("Game: the night report was not redrawn:", error);
+  }
 }
 
 async function sendNightReport(bot: Bot, chatId: number, state: GameState, now: Date): Promise<void> {
   const view = await nightReportView(state, now);
   await retire({ kinds: ["game:report"] }, now);
-  const id = await sendHtml(bot, chatId, view.html, { keyboard: view.keyboard, silent: true });
+  const id = await sendRichOr(bot, chatId, view);
   // Kept until noon tomorrow, so the morning can look back at it.
   await track(id, "game:report", { deleteAfter: parseLocalDateTime(`${R.addDays(localDate(now), 1)}T12:00`) });
 }
@@ -548,8 +596,72 @@ export async function statusHtml(now = new Date()): Promise<string> {
   ].join("\n");
 }
 
+/**
+ * /level: the core as it stands, the level with its bar, the season and the rings, every category with its own bar
+ * and the week's change, and the latest gains and losses. A rich message; HTML (statusHtml) when that fails.
+ */
+export async function levelView(now = new Date()): Promise<{ rich?: RichMessage; html: string }> {
+  const html = await statusHtml(now);
+  const state = await gameState();
+  if (!state) return { html };
+  const day = localDate(now);
+  const [all, week, today, recent, settings] = await Promise.all([
+    totals(),
+    totals(R.mondayOf(day), day),
+    totals(day, day),
+    db().from("xp_events").select("key, day, category, points, reason, task_id, created_at").neq("points", 0).order("created_at", { ascending: false }).limit(6),
+    getSettings(),
+  ]);
+  const xp = R.totalOf(all);
+  const level = R.overallLevel(xp, state.level);
+  const parts = R.levelParts(xp, state.level, R.totalOf(today));
+  const rings = R.ringsAt(level);
+  const next = R.RINGS.find((ring) => level < ring);
+  const seasonDay = Math.max(1, R.daysBetween(state.start, day) + 1);
+  const season = `Season ${Math.floor((seasonDay - 1) / 84) + 1} · day ${((seasonDay - 1) % 84) + 1} of 84`;
+  const ringLine = rings === 0 ? `the first ring at Level ${R.RINGS[0]}` : next ? `${rings} of 3 rings, the next at Level ${next}` : "all three rings";
+  const rows = R.CATEGORIES.map((category) => {
+    const catLevel = R.levelFor(all[category], R.CATEGORY_SCALE);
+    const { into, of } = R.progressIn(all[category], catLevel, R.CATEGORY_SCALE);
+    return [cell({ type: "bold", text: R.CATEGORY_NAMES[category] }), cell(R.meter(into, of, 6)), cell(`Lv ${catLevel}`, "right"), cell(week[category] ? { type: "italic", text: R.signed(week[category]) } : undefined, "right")];
+  });
+  const log = ((recent.data ?? []) as GameEvent[]).map((event) => `${R.pointsLabel(event.points, event.category)} · ${event.reason}`);
+  const picture = settings.app_url?.startsWith("https://") ? new URL(`/core/stage-${R.coreStage(level)}.png`, settings.app_url).href : undefined;
+  const rich: RichMessage = {
+    blocks: [
+      ...(picture ? [{ type: "photo", photo: { type: "photo", media: picture } } as RichBlock] : []),
+      { type: "heading", size: 2, text: parts.label },
+      { type: "paragraph", text: [parts.bar, "  ", { type: "italic", text: parts.text }] as RichText },
+      { type: "paragraph", text: `${season} · ${ringLine}` },
+      { type: "table", cells: rows, is_compact: true } as RichBlock,
+      ...(log.length ? [{ type: "details", summary: "Latest", blocks: [listOf(log)], is_open: true } as RichBlock] : []),
+    ],
+    skip_entity_detection: true,
+  };
+  return { rich, html };
+}
+
+/** Sends /level: rich with the core's picture, then rich without it, then HTML. */
+export async function sendLevel(bot: Bot, chatId: number, now = new Date()): Promise<number> {
+  const view = await levelView(now);
+  if (view.rich) {
+    try {
+      return (await bot.api.sendRichMessage(chatId, view.rich, { disable_notification: true })).message_id;
+    } catch (error) {
+      console.error("Game: /level with the picture was refused:", error);
+      const withoutPicture = { ...view.rich, blocks: (view.rich.blocks ?? []).filter((block) => block.type !== "photo") };
+      try {
+        return (await bot.api.sendRichMessage(chatId, withoutPicture, { disable_notification: true })).message_id;
+      } catch (again) {
+        console.error("Game: /level was refused as a rich message:", again);
+      }
+    }
+  }
+  return sendHtml(bot, chatId, view.html, { silent: true });
+}
+
 /** For the pinned Today list: one line with the level and today's points, the morning's look back, and the sleep button. */
-export async function boardGame(now = new Date()): Promise<{ line: string; morning?: string; button?: "bed" | "up" } | undefined> {
+export async function boardGame(now = new Date()): Promise<{ line: string; label: string; bar: string; text: string; morning?: string; button?: "bed" | "up" } | undefined> {
   try {
     const state = await gameState();
     if (!state) return undefined;
@@ -561,12 +673,9 @@ export async function boardGame(now = new Date()): Promise<{ line: string; morni
       yesterday >= state.start ? totals(yesterday, yesterday) : Promise.resolve(undefined),
       sleepButton(state, now),
     ]);
-    const xp = R.totalOf(all);
-    const level = R.overallLevel(xp, state.level);
-    const { into, of, below } = R.progressIn(xp, level);
-    const line = `Level ${level} · ${below > 0 ? `${below} XP below its floor` : `${into}/${of} XP`} · today ${R.signed(R.totalOf(today))}`;
+    const parts = R.levelParts(R.totalOf(all), state.level, R.totalOf(today));
     const morning = before ? `Yesterday ${R.signed(R.totalOf(before))} XP.` : undefined;
-    return { line, morning, button };
+    return { ...parts, line: `${parts.label}  ${parts.bar}  ${parts.text}`, morning, button };
   } catch (error) {
     console.error("Game: no line for the board:", error);
     return undefined;

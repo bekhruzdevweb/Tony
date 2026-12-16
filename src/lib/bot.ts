@@ -44,7 +44,7 @@ import { askedToSend, asksForMedia, pointsAtMedia, loadMedia, mediaCaption, medi
 import { logMessage } from "./messages";
 import { handlePollAnswer } from "./polls";
 import { finishTask } from "./recurrence";
-import { statusHtml, tapSleep } from "./game";
+import { redrawNightReport, sendLevel, tapSleep } from "./game";
 import { applyPlan, buildPlan, dismissPlan, loadPlan, notePlanMessage, planView, removePlanItem, shiftPlanItem } from "./planner";
 import { parseAction } from "./reminder-messages";
 import { addScheduledTask, otherReminderMessages, scheduleReminder, taskForReminderMessage, taskForTrackedMessage } from "./reminders";
@@ -303,7 +303,8 @@ export function getBot(): Bot | undefined {
   // /level (Tony 2.0): the game: his level, the rings, each category with the week's change, the latest gains and losses.
   tasks.command("level", async (ctx) => {
     await retire({ kinds: ["cmd:level"] });
-    await say(ctx, await statusHtml(new Date()), { kind: "cmd:level", deleteAfter: hoursFromNow(CONFIRMATION_HOURS) });
+    const id = await sendLevel(bot, ctx.chat.id, new Date());
+    await track(id, "cmd:level", { deleteAfter: hoursFromNow(CONFIRMATION_HOURS) });
   });
 
   // /bed and /up: the game's sleep taps, typed instead of tapped.
@@ -501,9 +502,7 @@ export function getBot(): Bot | undefined {
         await ctx.answerCallbackQuery({ text: toast.slice(0, 190) }).catch(() => undefined);
       }
       // On the night report the button has done its job; the board redraws itself.
-      if (chatId !== undefined && tapped && (await trackedKind(tapped.message_id)) === "game:report") {
-        await bot.api.editMessageReplyMarkup(chatId, tapped.message_id, { reply_markup: { inline_keyboard: [] } }).catch(() => undefined);
-      }
+      if (chatId !== undefined && tapped && (await trackedKind(tapped.message_id)) === "game:report") await redrawNightReport(bot, chatId, tapped.message_id);
       return;
     }
 

@@ -55,7 +55,7 @@ describe("levels", () => {
     const reached = levelFor(2500);
     expect(overallLevel(2000, reached)).toBe(reached);
     expect(progressIn(2000, reached).below).toBe(xpAt(reached) - 2000);
-    expect(levelLine(2000, reached)).toBe(`Level ${reached} · ${xpAt(reached) - 2000} XP below its floor`);
+    expect(levelLine(2000, reached)).toBe(`Level ${reached} · ${xpAt(reached) - 2000} XP to win back`);
     expect(levelLine(xpAt(4) + 10, 1)).toBe(`Level 4 · 10/${xpAt(5) - xpAt(4)} XP to Level 5`);
   });
 

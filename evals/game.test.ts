@@ -128,6 +128,16 @@ describe("23:00", () => {
     expect(view.html).toContain("−40 Discipline · Thursday not planned the night before");
     expect(view.html).toContain("−15 Work · Missed: Give ads to these channels");
     expect(view.keyboard?.inline_keyboard[0][0]).toMatchObject({ text: "Going to bed", callback_data: "gm:bed" });
+    // The rich form: a heading, the level's bar, a table of what moved, the losses open, the button last.
+    const blocks = view.rich.blocks ?? [];
+    expect(blocks[0]).toMatchObject({ type: "heading", text: "Wed 16 Dec · −65 XP" });
+    expect(blocks.find((block) => block.type === "details")).toMatchObject({ summary: "Lost · 3", is_open: true });
+    expect(blocks.at(-1)).toMatchObject({ type: "buttons", buttons: [{ text: "Going to bed", callback_data: "gm:bed" }] });
+    // After Going to bed, the button is gone.
+    await game.tapSleep("bed", at("2026-12-16T23:20"));
+    const after = await game.nightReportView((await game.gameState())!, at("2026-12-16T23:21"));
+    expect(after.keyboard).toBeUndefined();
+    expect((after.rich.blocks ?? []).some((block) => block.type === "buttons")).toBe(false);
   });
 
   it("counts tomorrow as planned the moment its Big 3 are chosen", async () => {
@@ -214,7 +224,7 @@ describe("what he sees", () => {
     const reel = task({ title: "Upload reel", due_at: "2026-12-16T12:00", duration_minutes: 45, project_id: area("Content creation") });
     await toggleFromBoard(reel.id, at("2026-12-16T12:10"));
     const board = await game.boardGame(at("2026-12-16T21:30"));
-    expect(board?.line).toBe("Level 1 · 20/231 XP · today +20");
+    expect(board?.line).toBe("Level 1  ▰▱▱▱▱▱▱▱▱▱  20/231 XP · today +20");
     expect(board?.button).toBe("bed");
     expect((await game.boardGame(at("2026-12-17T08:00")))?.morning).toBe("Yesterday +20 XP.");
   });
@@ -228,6 +238,20 @@ describe("what he sees", () => {
     expect(html).toContain("Today +20 XP · Season 1, day 1 of 84");
     expect(html).toContain("Work · Level 1 · +20 this week");
     expect(html).toContain("+20 Work · Upload reel");
+  });
+
+  it("draws /level as a card: the core's picture, the level with its bar, a table of the seven categories", async () => {
+    await state.db.client.from("settings").update({ app_url: "https://tony.example" }).eq("id", true);
+    const reel = task({ title: "Upload reel", due_at: "2026-12-16T12:00", duration_minutes: 45, project_id: area("Content creation") });
+    await toggleFromBoard(reel.id, at("2026-12-16T12:10"));
+    vi.setSystemTime(at("2026-12-16T13:00"));
+    const view = await game.levelView(at("2026-12-16T13:00"));
+    const blocks = view.rich?.blocks ?? [];
+    expect(blocks[0]).toMatchObject({ type: "photo", photo: { media: "https://tony.example/core/stage-1.png" } });
+    expect(blocks[1]).toMatchObject({ type: "heading", text: "Level 1" });
+    expect(blocks.find((block) => block.type === "table")).toMatchObject({ cells: expect.arrayContaining([expect.anything()]) });
+    expect((blocks.find((block) => block.type === "table") as { cells: unknown[] }).cells).toHaveLength(7);
+    expect(JSON.stringify(blocks)).toContain("Season 1 · day 1 of 84 · the first ring at Level 10");
   });
 
   it("announces a new level once, with a ring and the core's picture at Level 10", async () => {

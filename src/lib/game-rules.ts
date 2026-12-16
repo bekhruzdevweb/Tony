@@ -280,14 +280,31 @@ export function sumEvents(events: Pick<GameEvent, "category" | "points">[]): Tot
   return totals;
 }
 
-/** "Level 4 · 120/248 XP to Level 5", or the points below the floor of the level he reached. */
+/** "Level 4 · 120/248 XP to Level 5", or, after a bad day, the points to win back first. */
 export function levelLine(xp: number, reached: number): string {
   const level = overallLevel(xp, reached);
   const { into, of, below } = progressIn(xp, level);
-  if (below > 0) return `Level ${level} · ${below} XP below its floor`;
+  if (below > 0) return `Level ${level} · ${below} XP to win back`;
   if (level >= MAX_LEVEL) return `Level ${level} · the top`;
   return `Level ${level} · ${into}/${of} XP to Level ${level + 1}`;
 }
+
+/** A bar of ▰ and ▱, like the board's. */
+export function meter(part: number, whole: number, cells = 10): string {
+  const filled = whole <= 0 ? 0 : Math.max(0, Math.min(cells, Math.round((part / whole) * cells)));
+  return `${"▰".repeat(filled)}${"▱".repeat(cells - filled)}`;
+}
+
+/** The level as the board shows it: "Level 4", a bar, "120/248 XP · today +40" (or the points to win back). */
+export function levelParts(xp: number, reached: number, today: number): { label: string; bar: string; text: string } {
+  const level = overallLevel(xp, reached);
+  const { into, of, below } = progressIn(xp, level);
+  const where = below > 0 ? `${below} XP to win back` : level >= MAX_LEVEL ? "the top" : `${into}/${of} XP`;
+  return { label: `Level ${level}`, bar: meter(below > 0 ? 0 : into, of), text: `${where} · today ${signed(today)}` };
+}
+
+/** The picture of the core for a level: its rings so far (pictures in public/core). */
+export const coreStage = (level: number) => (level >= 100 ? 100 : level >= 60 ? 60 : level >= 30 ? 30 : level >= 10 ? 10 : 1);
 
 /** The categories that moved, in order: "Discipline +20 · Mind +40 · Faith −15". */
 export function categoryLine(totals: Totals): string {
@@ -307,7 +324,7 @@ export function nightReport(input: {
   reached: number;
   levelsBefore: Totals;
   levelsNow: Totals;
-}): { title: string; lines: string[]; losses: string[] } {
+}): { title: string; lines: string[]; losses: string[]; gains: string[] } {
   const counted = input.events.filter((event) => event.points !== 0);
   const total = counted.reduce((sum, event) => sum + event.points, 0);
   const title = `${shortDayName(input.day)} · ${signed(total)} XP`;
@@ -319,8 +336,12 @@ export function nightReport(input: {
     .filter((event) => event.points < 0)
     .sort((a, b) => a.points - b.points)
     .map((event) => `${pointsLabel(event.points, event.category)} · ${event.reason}`);
+  const gains = counted
+    .filter((event) => event.points > 0)
+    .sort((a, b) => b.points - a.points)
+    .map((event) => `${pointsLabel(event.points, event.category)} · ${event.reason}`);
   const lines = [levelLine(input.xp, input.reached), moved || "Nothing gained or lost yet.", ...(levelChanges.length ? [levelChanges.join(" · ")] : [])];
-  return { title, lines, losses };
+  return { title, lines, losses, gains };
 }
 
 /** /level: the level, the rings, each category with its level and the week's change, and the latest lines of his log. */

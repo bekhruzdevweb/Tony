@@ -272,7 +272,7 @@ export async function boardView(day: Date): Promise<Board> {
     blocks: [
       { type: "heading", size: 2, text: shortDay(day) },
       ...(dayTotal > 0 ? [{ type: "paragraph", text: [bar(done.length, dayTotal), "  ", { type: "italic", text: `${done.length}/${dayTotal} done` }] as RichText } as RichBlock] : []),
-      ...(game ? [{ type: "paragraph", text: [{ type: "italic", text: game.line }] as RichText } as RichBlock] : []),
+      ...(game ? [{ type: "paragraph", text: [{ type: "bold", text: game.label }, "  ", game.bar, "  ", { type: "italic", text: game.text }] as RichText } as RichBlock] : []),
       ...(morningLines.length ? [{ type: "blockquote", blocks: morningLines } as RichBlock] : []),
       ...sections,
       ...(footerLines.length ? [{ type: "paragraph", text: footerLines.join("\n") } as RichBlock] : []),
