@@ -345,15 +345,15 @@ export function nightReport(input: {
 }
 
 /** /level: the level, the rings, each category with its level and the week's change, and the latest lines of his log. */
-export function statusView(input: { xp: number; reached: number; totals: Totals; week: Totals; today: number; recent: GameEvent[]; start: string; day: string }): { title: string; lines: string[]; categories: string[]; log: string[] } {
+export function statusView(input: { xp: number; reached: number; totals: Totals; week: Totals; today: number; recent: GameEvent[]; start: string; day: string; season?: { season: number; day: number } }): { title: string; lines: string[]; categories: string[]; log: string[] } {
   const level = overallLevel(input.xp, input.reached);
   const rings = ringsAt(level);
   const next = RINGS.find((ring) => level < ring);
   const seasonDay = Math.max(1, daysBetween(input.start, input.day) + 1);
-  const season = Math.floor((seasonDay - 1) / 84) + 1;
+  const season = input.season ?? { season: Math.floor((seasonDay - 1) / 84) + 1, day: ((seasonDay - 1) % 84) + 1 };
   const lines = [
     levelLine(input.xp, input.reached),
-    `Today ${signed(input.today)} XP · Season ${season}, day ${((seasonDay - 1) % 84) + 1} of 84`,
+    `Today ${signed(input.today)} XP · Season ${season.season}, day ${season.day} of 84`,
     rings === 0 ? `No ring yet: the first comes at Level ${RINGS[0]}` : `${rings} ring${rings > 1 ? "s" : ""}${next ? ` · the next at Level ${next}` : " · all three earned"}`,
   ];
   const categories = CATEGORIES.map((category) => {

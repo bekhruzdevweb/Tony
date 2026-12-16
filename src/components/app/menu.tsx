@@ -42,8 +42,8 @@ export function Menu(props: {
   onClose: () => void;
   onOpen: (task: Task) => void;
   onToggle: (task: Task) => void;
-  /** Phones: Habits and the calendar open from here (wide screens have them in the sidebar). */
-  onGo?: (tab: "habits" | "calendar") => void;
+  /** Phones: the Inbox, Habits and Filters open from here (wide screens have them in the sidebar). */
+  onGo?: (tab: "inbox" | "habits" | "filters") => void;
 }) {
   const { tony, now, theme, onTheme, onClose, onOpen, onToggle, onGo } = props;
   const { state, act } = tony;
@@ -93,10 +93,10 @@ export function Menu(props: {
                 {onGo && (
                   <>
                     <li>
-                      <button type="button" onClick={() => onGo("calendar")} className="flex min-h-11 w-full items-center gap-3 px-4 py-2.5 text-left">
-                        <span className="text-secondary [&_svg]:size-5" aria-hidden>{Icon.calendar}</span>
-                        <span className="flex-1 text-body">Calendar</span>
-                        <span className="text-caption text-secondary">The week, day by day</span>
+                      <button type="button" onClick={() => onGo("inbox")} className="flex min-h-11 w-full items-center gap-3 px-4 py-2.5 text-left">
+                        <span className="text-secondary [&_svg]:size-5" aria-hidden>{Icon.inbox}</span>
+                        <span className="flex-1 text-body">Inbox</span>
+                        {open.some((task) => task.status === "inbox") && <span className="text-sub text-secondary">{open.filter((task) => task.status === "inbox").length}</span>}
                         <span className="text-secondary/60">{Icon.chevron}</span>
                       </button>
                     </li>
@@ -105,6 +105,13 @@ export function Menu(props: {
                         <span className="text-secondary [&_svg]:size-5" aria-hidden>{Icon.habit}</span>
                         <span className="flex-1 text-body">Habits</span>
                         {(state.habits ?? []).some((habit) => habit.dueToday && !habit.doneToday) && <span className="rounded-full bg-done/15 px-2 py-px text-caption font-medium text-done">Today</span>}
+                        <span className="text-secondary/60">{Icon.chevron}</span>
+                      </button>
+                    </li>
+                    <li>
+                      <button type="button" onClick={() => onGo("filters")} className="flex min-h-11 w-full items-center gap-3 px-4 py-2.5 text-left">
+                        <span className="text-secondary [&_svg]:size-5" aria-hidden>{Icon.filter}</span>
+                        <span className="flex-1 text-body">Filters & Labels</span>
                         <span className="text-secondary/60">{Icon.chevron}</span>
                       </button>
                     </li>

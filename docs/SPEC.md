@@ -260,6 +260,11 @@ canvas [Tony 2.0 screens](https://claude.ai/artifact/8AmVF92k6B9z92rdd57eBw). Ph
 0 mockups (done), 1 the game engine in Telegram (README, "The game"), 2 the new white look and Today, 3 Growth,
 4 Week, 5 Tony in the app, 6 Money, 7 finishing.
 
+The app's five tabs (phase 2): Today, Week, Tony, Growth, Money. The rest (Inbox, Search, Habits, Filters, the life
+areas, Tony's plans, Settings) sits under "More" in the sidebar on wide screens and in the menu (the avatar) on
+phones. The game's season follows his 12-week year while one runs (its day is the cycle's day); without one,
+seasons are 84 days from the day the game began.
+
 ## Later versions and open questions
 
 Muse-style powers arrive after v1 runs reliably for a month.

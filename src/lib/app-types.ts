@@ -74,6 +74,41 @@ export type AppHabit = {
 /** A plan's sessions this week (Monday to today): "IELTS 2/3". */
 export type AppPlanProgress = { name: string; done: number; due: number; skipped: number; sessions: number };
 
+/** The game (Tony 2.0): his level, today's points, the categories, the week by day and the latest lines. */
+export type AppGame = {
+  level: number;
+  xp: number;
+  /** Points into the level and what the level costs; `below` is what a bad day took from under its floor. */
+  into: number;
+  of: number;
+  below: number;
+  today: number;
+  yesterday: number | null;
+  rings: number;
+  nextRing: number | null;
+  /** Which picture of the core (public/core/stage-N.png). */
+  stage: number;
+  /** Day of the season, 1 to 84, and its number. */
+  seasonDay: number;
+  season: number;
+  categories: { id: string; name: string; level: number; into: number; of: number; week: number }[];
+  /** Points each day of this week, Monday first. */
+  week: { day: string; points: number }[];
+  recent: { points: number; category: string; reason: string; at: string }[];
+  /** What each task ticked today earned (its points and a main priority's bonus). */
+  earned: { taskId: number; points: number }[];
+  start: string;
+};
+
+/** His spending (Tony 2.0), in so'm. */
+export type AppMoney = {
+  today: number;
+  week: number;
+  month: number;
+  byCategory: { id: string; name: string; amount: number }[];
+  recent: { id: number; amount: number; category: string; note: string | null; day: string }[];
+};
+
 export type AppState = {
   now: string;
   tasks: Task[];
@@ -92,6 +127,10 @@ export type AppState = {
   weekGoals?: { id: number; week_start: string; title: string; done: boolean; project_id: number | null }[];
   /** His 12-week year (Phase T); null before he starts it. Missing in an old cached state. */
   cycle?: { start_on: string; day: number; left: number; week: number; state: "ahead" | "running" | "over"; startsIn: number; ends: string; goals: { id: number; title: string; done: boolean }[] } | null;
+  /** The game; null before it starts, missing in an old cached state. */
+  game?: AppGame | null;
+  /** This month's spending; null before migration 0038. */
+  money?: AppMoney | null;
   settings: AppSettings;
   status: AppStatus;
 };

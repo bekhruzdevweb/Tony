@@ -11,6 +11,7 @@ import { habitStats, planProgress, streakLine } from "./habits";
 import { formatTime } from "./time";
 import { weekGoals } from "./week-goals";
 import { currentCycle } from "./cycle";
+import { gameForApp, moneyForApp } from "./game";
 
 const clock = (value: string) => value.slice(0, 5);
 
@@ -38,7 +39,15 @@ export async function loadAppState(now = new Date()): Promise<AppState> {
   const media = await mediaForApp(shown.map((task) => task.id), now).catch((error) => (console.error("App media failed:", error), []));
   const parts = await subtasksFor(shown.map((task) => task.id));
   // Habits and plans' progress are a nicety too: without them the tasks still load.
-  const [habits, progress, goals, cycle] = await Promise.all([habitStats(now).catch(() => []), planProgress(now).catch(() => []), weekGoals(now).catch(() => []), currentCycle(now).catch(() => undefined)]);
+  const [habits, progress, goals, cycle, game, money] = await Promise.all([
+    habitStats(now).catch(() => []),
+    planProgress(now).catch(() => []),
+    weekGoals(now).catch(() => []),
+    currentCycle(now).catch(() => undefined),
+    // The game and his spending (Tony 2.0) are a nicety: without them the tasks still load.
+    gameForApp(now).catch((error) => (console.error("App game failed:", error), null)),
+    moneyForApp(now).catch(() => null),
+  ]);
 
   const bot = getBot();
   let botUsername: string | null = null;
@@ -71,6 +80,8 @@ export async function loadAppState(now = new Date()): Promise<AppState> {
       recent: stats.recent,
     })),
     progress,
+    game,
+    money,
     projects: projects.data as AppProject[],
     memory: memory.data as AppMemory[],
     messages: (messages.data as AppMessage[]).reverse(),

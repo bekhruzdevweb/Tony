@@ -1,8 +1,11 @@
 "use client";
 
 import Image from "next/image";
-import { DashboardScreen } from "./dashboard";
 import { CalendarScreen } from "./calendar";
+import { WeekGoalsCard, type GoalAction } from "./dashboard";
+import { GrowthScreen } from "./growth";
+import { MoneyScreen } from "./money";
+import { TodayScreen } from "./today";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { AppState } from "@/lib/app-types";
 import type { Task } from "@/lib/tasks";
@@ -16,14 +19,64 @@ import { addMinutes, localDate } from "@/lib/time";
 import { applyTelegramTheme, haptic, pushBack, tonyFetch, webApp } from "./telegram";
 import { useTony } from "./use-tony";
 
-type Tab = "today" | "inbox" | "chat" | "search" | "filters" | "habits" | "calendar" | `project:${number}`;
+type Main = "today" | "week" | "tony" | "growth" | "money";
+type Tab = Main | "inbox" | "search" | "filters" | "habits" | `project:${number}`;
 
-const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
-  { id: "today", label: "Today", icon: Icon.today },
-  { id: "inbox", label: "Inbox", icon: Icon.inbox },
-  { id: "calendar", label: "Calendar", icon: Icon.calendar3 },
-  { id: "chat", label: "Chat", icon: Icon.chat },
+const tabIcon = (paths: React.ReactNode) => (
+  <svg viewBox="0 0 24 24" className="size-[26px]" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    {paths}
+  </svg>
+);
+
+/** Tony 2.0's five tabs (the mockups' bar): the day, the week, Tony himself, the game, and money. */
+const TABS: { id: Main; label: string; icon: React.ReactNode }[] = [
+  {
+    id: "today",
+    label: "Today",
+    icon: tabIcon(
+      <>
+        <rect x="3.5" y="5" width="17" height="15" rx="3" />
+        <path d="M3.5 9.5h17M8 3v4M16 3v4" />
+        <circle cx="12" cy="14.5" r="1.6" fill="currentColor" stroke="none" />
+      </>,
+    ),
+  },
+  {
+    id: "week",
+    label: "Week",
+    icon: tabIcon(
+      <>
+        <rect x="3.5" y="5" width="17" height="15" rx="3" />
+        <path d="M3.5 9.5h17M8 3v4M16 3v4M8 13h.01M12 13h.01M16 13h.01M8 16.5h.01M12 16.5h.01" />
+      </>,
+    ),
+  },
+  {
+    id: "tony",
+    label: "Tony",
+    icon: tabIcon(
+      <>
+        <circle cx="12" cy="12" r="6.2" />
+        <ellipse cx="12" cy="12" rx="10" ry="3.4" transform="rotate(-20 12 12)" />
+      </>,
+    ),
+  },
+  { id: "growth", label: "Growth", icon: tabIcon(<path d="M4 19.5h16M6 15l4-4 3 3 5-6M15 8h3v3" />) },
+  {
+    id: "money",
+    label: "Money",
+    icon: tabIcon(
+      <>
+        <rect x="3.5" y="6" width="17" height="13" rx="3" />
+        <path d="M3.5 10h17" />
+        <circle cx="16.5" cy="14.5" r="1.2" fill="currentColor" stroke="none" />
+      </>,
+    ),
+  },
 ];
+const isMain = (value: string | undefined): value is Main => TABS.some((tab) => tab.id === value);
+/** Tabs on the grey ground (white cards); the rest keep their white page. */
+const GROUPED = new Set<Tab>(["today", "growth", "money"]);
 
 // The sidebar can be hidden to give the work the whole screen; the choice is remembered.
 const SIDEBAR_EVENT = "tony-sidebar";
@@ -47,8 +100,8 @@ const readTheme = (): Theme => {
 export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab?: string }) {
   const tony = useTony(initial);
   const { state, act, say, toast, signedOut } = tony;
-  // "?tab=week" (the Sunday invitation's button) opens the calendar: the page reads it on the server.
-  const [tab, setTab] = useState<Tab>(initialTab === "week" ? "calendar" : "today");
+  // "?tab=week" (the Sunday invitation's button) opens the Week tab; any of the five can be opened so.
+  const [tab, setTab] = useState<Tab>(isMain(initialTab) ? initialTab : "today");
   const [sheet, setSheet] = useState<SheetTarget | null>(null);
   const [menu, setMenu] = useState(false);
   const sidebarHidden = useSyncExternalStore(subscribeSidebar, readSidebarHidden, () => false);
@@ -94,17 +147,23 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
     (task: Task) => {
       if (isOpen(task)) {
         haptic("success");
-        void act("complete_task", { id: task.id }, patch(task.id, { status: "done" }));
+        // What it earned, as a toast: "Done, sir. +20 Work."
+        void act("complete_task", { id: task.id }, patch(task.id, { status: "done", completed_at: new Date().toISOString() })).then((result) => {
+          if (result.ok && result.reply) say(result.reply);
+        });
       } else {
         void act("update_task", { id: task.id, status: "todo" }, patch(task.id, { status: task.due_at ? "todo" : "inbox" }));
       }
     },
-    [act],
+    [act, say],
   );
+
+  /** Start on a task (the focus card's Start): it is marked started, in plain code. */
+  const start = (task: Task) => void act("update_task", { id: task.id, status: "in_progress" }, patch(task.id, { status: "in_progress" }));
 
   const tell = async (text: string) => {
     const result = await act("say", { text });
-    if (result.ok && result.reply && tab !== "chat") say(result.reply);
+    if (result.ok && result.reply && tab !== "tony") say(result.reply);
   };
 
   const voice = async (audio: Blob) => {
@@ -180,14 +239,16 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
   })();
   const projectId = tab.startsWith("project:") ? Number(tab.slice(8)) : undefined;
 
+  const goal = (action: GoalAction, payload: Record<string, unknown>) => void act(action, payload);
+
   return (
     <RowActionsContext.Provider value={actions}>
     <div className="flex h-dvh bg-background">
-      {/* Wide screens (Telegram fullscreen, desktop): a sidebar, as in Todoist. */}
-      <aside className={`safe-top hidden w-[280px] shrink-0 flex-col border-r border-hairline bg-sidebar ${sidebarHidden ? "" : "md:flex"}`}>
+      {/* Wide screens (Telegram fullscreen, desktop): a sidebar with the five tabs, then the rest. */}
+      <aside className={`safe-top hidden w-[260px] shrink-0 flex-col border-r border-hairline bg-sidebar ${sidebarHidden ? "" : "md:flex"}`}>
         <div className="flex h-14 items-center gap-2.5 px-4">
           <button type="button" onClick={() => setMenu(true)} aria-label="Tony: settings" className="flex items-center gap-2.5 rounded-md py-1 pr-2 hover:bg-hairline">
-            <Image src="/brand/avatar.png" alt="" width={28} height={28} priority className="size-7 rounded-full" />
+            <Image src="/brand/avatar.png" alt="" width={28} height={28} loading="eager" className="size-7 rounded-full" />
             <span className="text-[14px] font-semibold">Tony</span>
           </button>
           <span className="flex-1" />
@@ -200,13 +261,14 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
             </span>
             Add task
           </button>
-          <SideItem icon={Icon.search} label="Search" active={tab === "search"} onClick={() => setTab("search")} />
+          {TABS.map((item) => (
+            <SideItem key={item.id} icon={item.icon} label={item.label} count={item.id === "today" ? todayCount : undefined} active={tab === item.id} onClick={() => setTab(item.id)} />
+          ))}
+          <p className="mt-5 mb-1 px-2 text-[13px] font-semibold text-secondary">More</p>
           <SideItem icon={Icon.inbox} label="Inbox" count={open.filter((t) => t.status === "inbox").length} active={tab === "inbox"} onClick={() => setTab("inbox")} />
-          <SideItem icon={Icon.target} label="Dashboard" count={todayCount} active={tab === "today"} onClick={() => setTab("today")} />
-          <SideItem icon={Icon.calendar} label="Calendar" active={tab === "calendar"} onClick={() => setTab("calendar")} />
+          <SideItem icon={Icon.search} label="Search" active={tab === "search"} onClick={() => setTab("search")} />
           <SideItem icon={Icon.habit} label="Habits" count={(state.habits ?? []).filter((h) => h.dueToday && !h.doneToday).length} active={tab === "habits"} onClick={() => setTab("habits")} />
           <SideItem icon={Icon.filter} label="Filters & Labels" active={tab === "filters"} onClick={() => setTab("filters")} />
-          <SideItem icon={Icon.chat} label="Chat with Tony" active={tab === "chat"} onClick={() => setTab("chat")} />
           <p className="mt-5 mb-1 px-2 text-[13px] font-semibold text-secondary">Life areas</p>
           {state.projects.map((project) => (
             <SideItem
@@ -225,62 +287,49 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
         </div>
       </aside>
 
-      <div className={`safe-top relative flex min-w-0 flex-1 flex-col ${sidebarHidden ? "md:pl-12" : ""}`}>
+      <div className={`safe-top relative flex min-w-0 flex-1 flex-col ${GROUPED.has(tab) ? "bg-page" : "bg-background"} ${sidebarHidden ? "md:pl-12" : ""}`}>
       {sidebarHidden && (
         <button type="button" onClick={() => setSidebarHidden(false)} aria-label="Show the sidebar" title="Show the sidebar" className="absolute top-3 left-3 z-20 hidden size-8 place-items-center rounded-md text-secondary hover:bg-surface md:grid">{Icon.sidebar}</button>
       )}
-      {/* Phones: the avatar opens projects and settings. */}
-      <div className="flex h-12 shrink-0 items-center px-3 md:hidden">
-        <button type="button" aria-label="Projects and settings" onClick={() => setMenu(true)} className="grid size-11 place-items-center">
-          <Image src="/brand/avatar.png" alt="" width={36} height={36} priority className="size-9 rounded-full shadow-md shadow-accent/25" />
-        </button>
-        <span className="flex-1" />
-        <button type="button" aria-label="Search" onClick={() => setTab("search")} className="grid size-11 place-items-center text-secondary">
-          {Icon.search}
-        </button>
-      </div>
+      {/* Phones: the avatar opens projects and settings (on Today it sits in the greeting). */}
+      {tab !== "today" && (
+        <div className="flex h-12 shrink-0 items-center px-3 md:hidden">
+          <button type="button" aria-label="Projects and settings" onClick={() => setMenu(true)} className="grid size-11 place-items-center">
+            <span className="grid size-9 place-items-center rounded-full bg-primary-soft text-[15px] font-semibold text-primary-ink">B</span>
+          </button>
+          <span className="flex-1" />
+          <button type="button" aria-label="Search" onClick={() => setTab("search")} className="grid size-11 place-items-center text-secondary">
+            {Icon.search}
+          </button>
+        </div>
+      )}
 
       <div key={tab} className="view-in flex min-h-0 flex-1 flex-col">
       {tab === "today" && (
-        <DashboardScreen
+        <TodayScreen
           {...screen}
           onQuickAdd={tell}
           onReschedule={reschedule}
           onBig3={(action, payload) => void act(action, payload)}
-          onGoal={(action, payload) => void act(action, payload)}
           onSkip={(task) => void act("update_task", { id: task.id, status: "skipped" }, (s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== task.id) }))}
-          onCalendar={() => setTab("calendar")}
+          onStart={start}
+          onMenu={() => setMenu(true)}
         />
       )}
-      {tab === "calendar" && <CalendarScreen {...screen} />}
+      {tab === "week" && <CalendarScreen {...screen} top={<WeekGoalsCard state={state} now={now} onGoal={goal} />} />}
+      {tab === "tony" && <ChatScreen state={state} onSend={tell} onVoice={voice} />}
+      {tab === "growth" && <GrowthScreen state={state} now={now} onGoal={goal} />}
+      {tab === "money" && <MoneyScreen state={state} now={now} />}
       {tab === "inbox" && <InboxScreen {...screen} />}
       {tab === "search" && <SearchScreen {...screen} />}
       {tab === "filters" && <FiltersScreen {...screen} onProject={(id) => setTab(`project:${id}`)} />}
       {tab === "habits" && <HabitsScreen state={state} onCheck={checkHabit} />}
       {projectId !== undefined && <ProjectScreen {...screen} projectId={projectId} />}
-      {tab === "chat" && <ChatScreen state={state} onSend={tell} onVoice={voice} />}
       </div>
 
-      <nav aria-label="Main" className="safe-bottom shrink-0 border-t border-hairline bg-background md:hidden">
-        <div className="relative grid h-14 grid-cols-5">
-          {TABS.slice(0, 2).map((item) => (
-            <TabButton key={item.id} item={item} active={tab === item.id} onSelect={setTab} />
-          ))}
-          <div className="grid place-items-center">
-            <button
-              type="button"
-              aria-label="New task"
-              onClick={() => {
-                haptic("tap");
-                setSheet({});
-              }}
-              className="grid size-14 -translate-y-3 place-items-center rounded-full text-white shadow-lg shadow-accent/35 transition-transform active:scale-95"
-              style={{ background: "var(--tony-gradient)" }}
-            >
-              {Icon.plus}
-            </button>
-          </div>
-          {TABS.slice(2).map((item) => (
+      <nav aria-label="Tabs" className="safe-bottom shrink-0 border-t border-hairline bg-background/95 backdrop-blur-md md:hidden">
+        <div className="grid h-[54px] grid-cols-5 px-1">
+          {TABS.map((item) => (
             <TabButton key={item.id} item={item} active={tab === item.id} onSelect={setTab} />
           ))}
         </div>
@@ -418,7 +467,7 @@ function TabButton({ item, active, onSelect }: { item: (typeof TABS)[number]; ac
         haptic("select");
         onSelect(item.id);
       }}
-      className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${active ? "text-primary" : "text-secondary"}`}
+      className={`flex flex-col items-center justify-center gap-[3px] text-[10.5px] transition-colors ${active ? "font-semibold text-primary" : "font-medium text-secondary"}`}
     >
       {item.icon}
       {item.label}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AppState } from "@/lib/app-types";
 import { layoutDay } from "@/lib/day-calendar";
 import type { Task } from "@/lib/tasks";
@@ -36,7 +36,7 @@ const inkOf = (color: string, open: boolean) => (open ? `color-mix(in srgb, ${co
  * of their life area's colour with a bar on the left, tasks with no time in a row above the hours, and a red
  * line with a dot for now. A tap on a block opens it; a tap on an empty hour adds a task on that day.
  */
-export function CalendarScreen({ state, now, onOpen, onToggle, onAdd }: { state: AppState; now: Date; onAdd: (target?: { day?: string }) => void } & Open) {
+export function CalendarScreen({ state, now, onOpen, onToggle, onAdd, top }: { state: AppState; now: Date; onAdd: (target?: { day?: string }) => void; top?: ReactNode } & Open) {
   const today = localDate(now);
   const [focus, setFocus] = useState(today);
   const [view, setView] = useState<View>("week");
@@ -73,6 +73,9 @@ export function CalendarScreen({ state, now, onOpen, onToggle, onAdd }: { state:
         </div>
         <button type="button" onClick={() => onAdd({ day: focus })} className="h-8 rounded-full bg-primary px-4 text-[13px] font-semibold text-white">+ Task</button>
       </header>
+
+      {/* The Week tab's priorities sit between the header and the grid. */}
+      {top && <div className="shrink-0 px-3 pb-3 md:px-6">{top}</div>}
 
       <div className="flex min-h-0 flex-1 gap-4 px-3 pb-3 md:px-6">
         <aside className="hidden w-[236px] shrink-0 lg:block" aria-label="Pick a day">

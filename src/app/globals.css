@@ -1,14 +1,30 @@
 @import "tailwindcss";
 
-/* Design tokens: a bright, quiet, Apple-like look (24 Nov). White ground, soft grey groups, one blue. */
+/*
+ * Design tokens: a bright, quiet, Apple-like look (24 Nov), made white for Tony 2.0 (16 Dec): white cards on a
+ * soft grey ground (iOS grouped), one blue that reads on white (AA), and a colour for each of the game's categories.
+ */
 :root {
-  --primary: #007aff;
+  --primary: #2f6bf0;
+  --primary-ink: #1f4fc9;
+  --primary-soft: #e3eafd;
   --accent: #5e5ce6;
   --ink: #1d1d1f;
   --background: #ffffff;
+  --page: #f2f2f7;
+  --track: #e8ebf2;
   --surface: #f5f5f7;
   --sidebar: #fbfbfd;
-  --secondary: #6e6e73;
+  --secondary: #6c6c70;
+  --gain: #1e7f4a;
+  --loss: #b42318;
+  --c-discipline: #6d4aff;
+  --c-body: #1e9e5a;
+  --c-mind: #2f6bf0;
+  --c-work: #e8650f;
+  --c-finance: #b7860b;
+  --c-sleep: #4b4fa8;
+  --c-faith: #0e9590;
   --overdue: #ff3b30;
   --done: #34c759;
   --hairline: rgb(0 0 0 / 0.08);
@@ -17,7 +33,7 @@
   --week: #5e5ce6;
   --p1: #ff3b30;
   --p2: #ff9500;
-  --p3: #007aff;
+  --p3: #2f6bf0;
   --p4: #aeaeb2;
   --prayer: #0e8a9a;
   --tony-gradient: linear-gradient(135deg, var(--primary), var(--accent));
@@ -28,12 +44,25 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --primary: #0a84ff;
+    --primary-ink: #64a8ff;
+    --primary-soft: #1a2f55;
     --accent: #7d7aff;
     --ink: #f5f5f7;
     --background: #1c1c1e;
+    --page: #000000;
+    --track: #2c2c2e;
     --surface: #2c2c2e;
     --sidebar: #232325;
     --secondary: #98989d;
+    --gain: #30d158;
+    --loss: #ff6961;
+    --c-discipline: #8e75ff;
+    --c-body: #34c27a;
+    --c-mind: #4c8dff;
+    --c-work: #ff8a3d;
+    --c-finance: #d9a520;
+    --c-sleep: #8085ec;
+    --c-faith: #2cc3bb;
     --overdue: #ff453a;
     --done: #30d158;
     --hairline: rgb(255 255 255 / 0.1);
@@ -51,12 +80,25 @@
 
 :root[data-theme="dark"] {
   --primary: #0a84ff;
+  --primary-ink: #64a8ff;
+  --primary-soft: #1a2f55;
   --accent: #7d7aff;
   --ink: #f5f5f7;
   --background: #1c1c1e;
+  --page: #000000;
+  --track: #2c2c2e;
   --surface: #2c2c2e;
   --sidebar: #232325;
   --secondary: #98989d;
+  --gain: #30d158;
+  --loss: #ff6961;
+  --c-discipline: #8e75ff;
+  --c-body: #34c27a;
+  --c-mind: #4c8dff;
+  --c-work: #ff8a3d;
+  --c-finance: #d9a520;
+  --c-sleep: #8085ec;
+  --c-faith: #2cc3bb;
   --overdue: #ff453a;
   --done: #30d158;
   --hairline: rgb(255 255 255 / 0.1);
@@ -90,6 +132,12 @@
   --color-p3: var(--p3);
   --color-p4: var(--p4);
   --color-prayer: var(--prayer);
+  --color-primary-ink: var(--primary-ink);
+  --color-primary-soft: var(--primary-soft);
+  --color-page: var(--page);
+  --color-track: var(--track);
+  --color-gain: var(--gain);
+  --color-loss: var(--loss);
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
   --text-title: 26px;
   --text-section: 22px;
@@ -295,6 +343,45 @@ button.w-full:active:not(:disabled):not(.cursor-default) {
   animation: tony-push-in 320ms var(--ease-apple);
 }
 
+/* The core breathes, slowly; a day in the red dims it (Tony 2.0). */
+@keyframes tony-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.025);
+  }
+}
+
+.core-breathe {
+  animation: tony-breathe 5.5s ease-in-out infinite;
+  transition:
+    opacity 600ms var(--ease-apple),
+    filter 600ms var(--ease-apple);
+}
+
+.core-dim {
+  opacity: 0.5;
+  filter: saturate(0.35);
+}
+
+/* A level gained: the number lifts in. */
+@keyframes tony-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rise-in {
+  animation: tony-rise 420ms var(--ease-apple);
+}
+
 /* Toasts drop from the top. */
 @keyframes tony-toast-in {
   from {
@@ -336,7 +423,9 @@ button.w-full:active:not(:disabled):not(.cursor-default) {
   .menu-in,
   .push-in,
   .toast-in,
-  .art-in {
+  .art-in,
+  .core-breathe,
+  .rise-in {
     animation: none;
     stroke-dashoffset: 0;
   }

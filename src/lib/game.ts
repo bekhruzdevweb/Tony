@@ -1,6 +1,8 @@
 import "server-only";
 import { InlineKeyboard, type Bot } from "grammy";
 import { retire, sendHtml, track } from "./chat-log";
+import { cycleStatus } from "./cycle-rules";
+import type { AppGame, AppMoney } from "./app-types";
 import { requireDb } from "./db";
 import { logEvent } from "./events";
 import { esc, i } from "./html";
@@ -117,6 +119,24 @@ export async function totals(fromDay?: string, toDay?: string): Promise<Totals> 
   return sums;
 }
 
+/**
+ * The season, in step with his 12-week year: Season 1 is the 12 weeks running when the game began, and its day is
+ * the cycle's. Without a running cycle, seasons of 84 days are counted from the day the game began.
+ */
+export async function seasonOf(state: GameState, now = new Date()): Promise<{ season: number; day: number }> {
+  const today = localDate(now);
+  const { data } = await db().from("cycles").select("start_on").order("start_on");
+  const starts = ((data ?? []) as { start_on: string }[]).map((row) => String(row.start_on).slice(0, 10));
+  const running = [...starts].reverse().find((start) => cycleStatus(start, today).state === "running");
+  if (running) {
+    const first = starts.findIndex((start) => start <= state.start && cycleStatus(start, state.start).state === "running");
+    const season = first >= 0 ? starts.indexOf(running) - first + 1 : 1;
+    return { season: Math.max(1, season), day: cycleStatus(running, today).day };
+  }
+  const days = Math.max(1, R.daysBetween(state.start, today) + 1);
+  return { season: Math.floor((days - 1) / 84) + 1, day: ((days - 1) % 84) + 1 };
+}
+
 async function eventsOf(day: string): Promise<GameEvent[]> {
   const { data, error } = await db().from("xp_events").select("key, day, category, points, reason, task_id, created_at").eq("day", day).order("created_at");
   if (error) throw new Error(`eventsOf: ${error.message}`);
@@ -192,6 +212,9 @@ export async function revokeDone(taskId: number, now = new Date()): Promise<void
   try {
     const today = localDate(now);
     for (const pattern of ["done:%", "main:%"]) await db().from("xp_events").delete().eq("task_id", taskId).eq("day", today).like("key", pattern);
+    // A prayer unmarked (the app's tick, tapped again): its +10 goes, and the all-five bonus with it. A miss stays.
+    await db().from("xp_events").delete().eq("task_id", taskId).eq("day", today).like("key", "prayer:%").gt("points", 0);
+    if ((await countLike(`prayer:${today}:%`, { positive: true })) < 5) await db().from("xp_events").delete().eq("key", `prayers:${today}`);
   } catch (error) {
     console.error("Game: could not take back a tick:", error);
   }
@@ -586,7 +609,8 @@ export async function statusHtml(now = new Date()): Promise<string> {
     totals(day, day),
     db().from("xp_events").select("key, day, category, points, reason, task_id, created_at").neq("points", 0).order("created_at", { ascending: false }).limit(8),
   ]);
-  const view = R.statusView({ xp: R.totalOf(all), reached: state.level, totals: all, week, today: R.totalOf(today), recent: (recent.data ?? []) as GameEvent[], start: state.start, day });
+  const season = await seasonOf(state, now).catch(() => undefined);
+  const view = R.statusView({ xp: R.totalOf(all), reached: state.level, totals: all, week, today: R.totalOf(today), recent: (recent.data ?? []) as GameEvent[], start: state.start, day, season });
   return [
     `<b>${esc(view.title)}</b>`,
     ...view.lines.map((line, n) => (n === 0 ? i(line) : esc(line))),
@@ -617,8 +641,8 @@ export async function levelView(now = new Date()): Promise<{ rich?: RichMessage;
   const parts = R.levelParts(xp, state.level, R.totalOf(today));
   const rings = R.ringsAt(level);
   const next = R.RINGS.find((ring) => level < ring);
-  const seasonDay = Math.max(1, R.daysBetween(state.start, day) + 1);
-  const season = `Season ${Math.floor((seasonDay - 1) / 84) + 1} · day ${((seasonDay - 1) % 84) + 1} of 84`;
+  const where = await seasonOf(state, now).catch(() => ({ season: 1, day: Math.max(1, R.daysBetween(state.start, day) + 1) }));
+  const season = `Season ${where.season} · day ${where.day} of 84`;
   const ringLine = rings === 0 ? `the first ring at Level ${R.RINGS[0]}` : next ? `${rings} of 3 rings, the next at Level ${next}` : "all three rings";
   const rows = R.CATEGORIES.map((category) => {
     const catLevel = R.levelFor(all[category], R.CATEGORY_SCALE);
@@ -679,6 +703,75 @@ export async function boardGame(now = new Date()): Promise<{ line: string; label
   } catch (error) {
     console.error("Game: no line for the board:", error);
     return undefined;
+  }
+}
+
+/** For the app (Tony 2.0): the level card, the week strip, the categories and the latest lines. Null before the game. */
+export async function gameForApp(now = new Date()): Promise<AppGame | null> {
+  const state = await gameState();
+  if (!state) return null;
+  const day = localDate(now);
+  const monday = R.mondayOf(day);
+  const yesterday = R.addDays(day, -1);
+  const [all, week, recent, days, season, ticked] = await Promise.all([
+    totals(),
+    totals(monday, day),
+    db().from("xp_events").select("category, points, reason, created_at").neq("points", 0).order("created_at", { ascending: false }).limit(20),
+    db().from("xp_events").select("day, points").gte("day", yesterday < monday ? yesterday : monday).lte("day", R.addDays(monday, 6)),
+    seasonOf(state, now).catch(() => ({ season: 1, day: 1 })),
+    db().from("xp_events").select("task_id, points, key").eq("day", day).not("task_id", "is", null),
+  ]);
+  const earned = new Map<number, number>();
+  for (const row of (ticked.data ?? []) as { task_id: number; points: number; key: string }[]) {
+    if (!/^(done|main|prayer):/.test(row.key)) continue;
+    earned.set(Number(row.task_id), (earned.get(Number(row.task_id)) ?? 0) + Number(row.points));
+  }
+  const byDay = new Map<string, number>();
+  for (const row of (days.data ?? []) as { day: string; points: number }[]) {
+    const key = String(row.day).slice(0, 10);
+    byDay.set(key, (byDay.get(key) ?? 0) + Number(row.points));
+  }
+  const xp = R.totalOf(all);
+  const level = R.overallLevel(xp, state.level);
+  const { into, of, below } = R.progressIn(xp, level);
+  return {
+    level,
+    xp,
+    into,
+    of,
+    below,
+    today: byDay.get(day) ?? 0,
+    yesterday: yesterday >= state.start ? (byDay.get(yesterday) ?? 0) : null,
+    rings: R.ringsAt(level),
+    nextRing: R.RINGS.find((ring) => level < ring) ?? null,
+    stage: R.coreStage(level),
+    seasonDay: season.day,
+    season: season.season,
+    categories: R.CATEGORIES.map((category) => {
+      const catLevel = R.levelFor(all[category], R.CATEGORY_SCALE);
+      const progress = R.progressIn(all[category], catLevel, R.CATEGORY_SCALE);
+      return { id: category, name: R.CATEGORY_NAMES[category], level: catLevel, into: progress.into, of: progress.of, week: week[category] };
+    }),
+    week: Array.from({ length: 7 }, (_, n) => R.addDays(monday, n)).map((date) => ({ day: date, points: byDay.get(date) ?? 0 })),
+    recent: ((recent.data ?? []) as { category: string; points: number; reason: string; created_at: string }[]).map((row) => ({ points: Number(row.points), category: row.category, reason: row.reason, at: row.created_at })),
+    earned: [...earned].map(([taskId, points]) => ({ taskId, points })),
+    start: state.start,
+  };
+}
+
+/** For the app: this month's spending, by category, with the latest. Null before migration 0038. */
+export async function moneyForApp(now = new Date()): Promise<AppMoney | null> {
+  try {
+    const spent = await spending(now);
+    return {
+      today: spent.today,
+      week: spent.week,
+      month: spent.month,
+      byCategory: R.EXPENSE_CATEGORIES.map((category) => ({ id: category, name: R.EXPENSE_NAMES[category], amount: spent.byCategory[category] ?? 0 })),
+      recent: spent.recent.map((row) => ({ id: row.id, amount: row.amount, category: row.category, note: row.note, day: row.spent_on })),
+    };
+  } catch {
+    return null;
   }
 }
 

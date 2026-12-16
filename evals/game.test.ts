@@ -181,6 +181,15 @@ describe("prayers", () => {
     for (const [title, minute] of [["Fajr", "06:30"], ["Dhuhr", "13:00"], ["Asr", "15:30"], ["Maghrib", "18:00"], ["Isha", "20:00"]] as const) await runAction("done", day[title].id, undefined, at(`2026-12-17T${minute}`));
     expect(keyed("prayers:2026-12-17")).toMatchObject([{ points: 20 }]);
   });
+
+  it("takes a prayer's points back when the app's tick is undone, and the all-five bonus with them", async () => {
+    const day = prayers();
+    for (const [title, minute] of [["Fajr", "06:30"], ["Dhuhr", "13:00"], ["Asr", "15:30"], ["Maghrib", "18:00"], ["Isha", "20:00"]] as const) await runAction("done", day[title].id, undefined, at(`2026-12-17T${minute}`));
+    await game.revokeDone(day.Isha.id, at("2026-12-17T20:05"));
+    expect(keyed("prayer:2026-12-17:Isha")).toHaveLength(0);
+    expect(keyed("prayers:")).toHaveLength(0);
+    expect(keyed("prayer:2026-12-17:")).toHaveLength(4);
+  });
 });
 
 describe("sleep, reminders and money", () => {
@@ -252,6 +261,35 @@ describe("what he sees", () => {
     expect(blocks.find((block) => block.type === "table")).toMatchObject({ cells: expect.arrayContaining([expect.anything()]) });
     expect((blocks.find((block) => block.type === "table") as { cells: unknown[] }).cells).toHaveLength(7);
     expect(JSON.stringify(blocks)).toContain("Season 1 · day 1 of 84 · the first ring at Level 10");
+  });
+
+  it("gives the app its level card, the week by day, and what each task ticked today earned", async () => {
+    const reel = task({ title: "Upload reel", due_at: "2026-12-16T12:00", duration_minutes: 45, project_id: area("Content creation") });
+    await toggleFromBoard(reel.id, at("2026-12-16T12:10"));
+    const view = await game.gameForApp(at("2026-12-16T13:00"));
+    expect(view).toMatchObject({ level: 1, xp: 20, into: 20, of: 231, below: 0, today: 20, stage: 1, rings: 0, nextRing: 10, season: 1, seasonDay: 1, start: "2026-12-16" });
+    expect(view?.week.map((day) => day.day)).toEqual(["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"]);
+    expect(view?.week[2]).toEqual({ day: "2026-12-16", points: 20 });
+    expect(view?.earned).toEqual([{ taskId: reel.id, points: 20 }]);
+    expect(view?.categories).toHaveLength(7);
+    expect(view?.categories.find((category) => category.id === "work")).toMatchObject({ name: "Work", level: 1, week: 20 });
+    expect(view?.recent[0]).toMatchObject({ points: 20, category: "work", reason: "Upload reel" });
+  });
+
+  it("counts the season's days with his 12-week year when one is running", async () => {
+    state.db.insert("cycles", { start_on: "2026-12-10" });
+    expect(await game.seasonOf((await game.gameState())!, at("2026-12-16T13:00"))).toEqual({ season: 1, day: 7 });
+    const view = await game.gameForApp(at("2026-12-16T13:00"));
+    expect(view).toMatchObject({ season: 1, seasonDay: 7 });
+  });
+
+  it("gives the app this month's spending by category, with the latest", async () => {
+    await game.logExpense({ amount: 45000, category: "transport", note: "taxi" }, at("2026-12-16T14:10"));
+    const money = await game.moneyForApp(at("2026-12-16T15:00"));
+    expect(money).toMatchObject({ today: 45000, week: 45000, month: 45000 });
+    expect(money?.byCategory).toHaveLength(5);
+    expect(money?.byCategory.find((category) => category.id === "transport")).toEqual({ id: "transport", name: "Transport", amount: 45000 });
+    expect(money?.recent[0]).toMatchObject({ amount: 45000, category: "transport", note: "taxi", day: "2026-12-16" });
   });
 
   it("announces a new level once, with a ring and the core's picture at Level 10", async () => {

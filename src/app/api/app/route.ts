@@ -20,6 +20,7 @@ import { updateSettings } from "@/lib/settings";
 import { moveToLane } from "@/lib/actions";
 import { habitFor, isHabit, streakLine } from "@/lib/habits";
 import { finishTask } from "@/lib/recurrence";
+import { revokeDone } from "@/lib/game";
 import type { Task } from "@/lib/tasks";
 
 // Chat goes through the AI model, which can take a few seconds.
@@ -61,6 +62,9 @@ export async function POST(request: Request) {
       case "forget": {
         const result = await runTool(body.action, body);
         if (!result.ok) problem = result.error;
+        // The game (Tony 2.0): a tick shows what it earned; an untick takes it back.
+        else if (body.action === "complete_task" && typeof result.points === "string") reply = `Done, sir. ${result.points}.`;
+        else if (body.action === "update_task" && (body.status === "todo" || body.status === "inbox") && Number.isFinite(Number(body.id))) await revokeDone(Number(body.id));
         break;
       }
 
