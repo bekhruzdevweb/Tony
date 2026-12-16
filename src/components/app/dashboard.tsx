@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { layoutDay } from "@/lib/day-calendar";
+import type { AppGrowth } from "@/lib/app-types";
 import type { Task } from "@/lib/tasks";
 import { localDate, minuteOfDay } from "@/lib/time";
 import { MAX_WEEK_GOALS, weekStart } from "@/lib/week-rules";
@@ -84,7 +85,7 @@ export function WeekGoalsCard({ state, now, onGoal }: { state: ScreenProps["stat
 }
 
 /** The 12-week year (Phase T): up to three goals and the days left. */
-export function CycleCard({ cycle, onGoal }: { cycle: NonNullable<ScreenProps["state"]["cycle"]> | null | undefined; onGoal: Extra["onGoal"] }) {
+export function CycleCard({ cycle, onGoal, season, today }: { cycle: NonNullable<ScreenProps["state"]["cycle"]> | null | undefined; onGoal: Extra["onGoal"]; season?: AppGrowth["season"]; today?: string }) {
   const [draft, setDraft] = useState("");
   if (!cycle || cycle.state === "over") {
     return (
@@ -97,21 +98,27 @@ export function CycleCard({ cycle, onGoal }: { cycle: NonNullable<ScreenProps["s
   }
   const total = 84;
   const passed = cycle.state === "ahead" ? 0 : cycle.day;
+  // The game's season is this 12-week year (Growth): each of its twelve weeks as a square, green or red by its points.
+  const weeks = cycle.state === "running" && season && season.start === cycle.start_on ? season.weeks : undefined;
   return (
     <section className={card} aria-label="12-week year">
       <div className="flex items-end justify-between gap-3">
         <div>
-          <h2 className="text-[17px] font-semibold">12-week year</h2>
-          <p className="text-[12.5px] text-secondary">{cycle.state === "ahead" ? `Starts in ${cycle.startsIn} ${cycle.startsIn === 1 ? "day" : "days"}` : `Week ${cycle.week} of 12`}</p>
+          <h2 className="text-[17px] font-semibold">{weeks ? `Season ${season!.number}` : "12-week year"}</h2>
+          <p className="text-[12.5px] text-secondary">{cycle.state === "ahead" ? `Starts in ${cycle.startsIn} ${cycle.startsIn === 1 ? "day" : "days"}` : weeks ? `Your 12-week year · week ${cycle.week} of 12` : `Week ${cycle.week} of 12`}</p>
         </div>
         <div className="text-right">
           <span className="text-[28px] leading-none font-semibold tracking-tight text-ink">{cycle.left}</span>
           <span className="ml-1 text-[12.5px] text-secondary">days left</span>
         </div>
       </div>
-      <div className="mt-3 h-2 overflow-hidden rounded-full bg-track">
-        <div className="h-full rounded-full bg-primary transition-[width] duration-500" style={{ width: `${(passed / total) * 100}%` }} />
-      </div>
+      {weeks ? (
+        <SeasonWeeks weeks={weeks} today={today ?? ""} />
+      ) : (
+        <div className="mt-3 h-2 overflow-hidden rounded-full bg-track">
+          <div className="h-full rounded-full bg-primary transition-[width] duration-500" style={{ width: `${(passed / total) * 100}%` }} />
+        </div>
+      )}
       <ul className="mt-2">
         {cycle.goals.map((goal) => (
           <li key={goal.id} className="group flex items-center">
@@ -143,6 +150,49 @@ export function CycleCard({ cycle, onGoal }: { cycle: NonNullable<ScreenProps["s
     </section>
   );
 }
+
+/** The season's twelve weeks: each a square, deeper green the more it won, red when it lost; this week ringed. */
+function SeasonWeeks({ weeks, today }: { weeks: { monday: string; points: number }[]; today: string }) {
+  const best = weeks.reduce((top, week) => (week.points > top.points ? week : top), { monday: "", points: 0 });
+  const total = weeks.reduce((sum, week) => sum + (week.monday <= today ? week.points : 0), 0);
+  const tone = (points: number) => {
+    if (points === 0) return "var(--track)";
+    const strength = Math.round(30 + Math.min(1, Math.abs(points) / 400) * 70);
+    return `color-mix(in srgb, ${points > 0 ? "var(--gain)" : "var(--loss)"} ${strength}%, transparent)`;
+  };
+  return (
+    <div className="mt-3">
+      <div className="grid grid-cols-12 gap-1">
+        {weeks.map((week, index) => {
+          const ahead = week.monday > today;
+          const now = !ahead && today <= addDaysLocal(week.monday, 6);
+          return (
+            <div key={week.monday} className="flex flex-col items-center gap-1">
+              <span
+                role="img"
+                aria-label={`Week ${index + 1}: ${ahead ? "ahead" : `${week.points > 0 ? "+" : week.points < 0 ? "−" : ""}${Math.abs(week.points)} XP`}`}
+                title={ahead ? undefined : `${week.points > 0 ? "+" : week.points < 0 ? "−" : ""}${Math.abs(week.points)} XP`}
+                className={`block h-7 w-full rounded-[7px] ${ahead ? "border border-dashed border-secondary/30" : ""} ${now ? "shadow-[0_0_0_2px_var(--primary)]" : ""}`}
+                style={ahead ? undefined : { background: tone(week.points) }}
+              />
+              <span className={`text-[10.5px] tabular-nums ${now ? "font-bold text-primary" : "text-secondary"}`}>{index + 1}</span>
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-1.5 text-[12.5px] text-secondary">
+        This season <span className={`font-semibold ${total > 0 ? "text-gain" : total < 0 ? "text-loss" : "text-ink"}`}>{total > 0 ? "+" : total < 0 ? "−" : ""}{Math.abs(total)} XP</span>
+        {best.points > 0 && (
+          <>
+            {" · "}best week {weeks.indexOf(best) + 1} (<span className="font-semibold text-gain">+{best.points}</span>)
+          </>
+        )}
+      </p>
+    </div>
+  );
+}
+
+const addDaysLocal = (day: string, days: number) => new Date(Date.parse(`${day}T12:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
 const HOUR_PX = 60;
 

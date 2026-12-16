@@ -145,7 +145,27 @@ export const POINTS = {
   /** A reminder left unanswered this long. */
   unanswered: -5,
   unansweredMinutes: 120,
+  /**
+   * His rule (17 Dec, "if I put a lot of stuff to the inbox and don't do any of them, it also downgrades my level"):
+   * each inbox item left undone more than `inboxDays` days costs this every night, at most `inboxWorst` a night.
+   */
+  inboxStale: -5,
+  inboxDays: 3,
+  inboxWorst: -25,
 } as const;
+
+/**
+ * The inbox items that cost points tonight: still in the inbox (not done, not given a day, not deleted) more than
+ * `inboxDays` days, counted from when the game began, so what was there before had its three days too.
+ */
+export function staleInbox<T extends { status: string; created_at: string }>(tasks: T[], startedAt: string, now: Date): T[] {
+  const limit = now.getTime() - POINTS.inboxDays * 24 * 60 * 60_000;
+  const from = Date.parse(startedAt);
+  return tasks.filter((task) => task.status === "inbox" && Math.max(Date.parse(task.created_at), Number.isFinite(from) ? from : 0) <= limit);
+}
+
+/** What a night's stale inbox costs: five a piece, never more than the worst. */
+export const inboxPoints = (count: number) => (count > 0 ? Math.max(POINTS.inboxWorst, count * POINTS.inboxStale) : 0);
 
 /** The categories the three-day rule watches; the others have rules of their own every day. */
 export const IDLE_CATEGORIES: Category[] = ["body", "mind", "work"];

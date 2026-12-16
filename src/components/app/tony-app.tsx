@@ -314,6 +314,7 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
           onSkip={(task) => void act("update_task", { id: task.id, status: "skipped" }, (s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== task.id) }))}
           onStart={start}
           onMenu={() => setMenu(true)}
+          onInbox={() => setTab("inbox")}
         />
       )}
       {tab === "week" && <CalendarScreen {...screen} top={<WeekGoalsCard state={state} now={now} onGoal={goal} />} />}

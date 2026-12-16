@@ -265,6 +265,11 @@ areas, Tony's plans, Settings) sits under "More" in the sidebar on wide screens 
 phones. The game's season follows his 12-week year while one runs (its day is the cycle's day); without one,
 seasons are 84 days from the day the game began.
 
+Growth (phase 3) shows the balance chart (a week's gains and losses by category, or the categories' levels), each
+category's sources of points, the week's log and the season's twelve weeks. His inbox rule (17 Dec, "if I put a
+lot of stuff to the inbox and don't do any of them, it also downgrades my level"): every inbox item left undone
+over three days costs −5 Discipline at 23:00, at most −25 a night, counted from the game's start at the earliest.
+
 ## Later versions and open questions
 
 Muse-style powers arrive after v1 runs reliably for a month.

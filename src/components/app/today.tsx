@@ -3,7 +3,7 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { BIG3, big3Done, big3For } from "@/lib/big3-rules";
 import { layoutDay } from "@/lib/day-calendar";
-import { CATEGORY_NAMES, POINTS, signed } from "@/lib/game-rules";
+import { CATEGORY_NAMES, POINTS, inboxPoints, signed, staleInbox } from "@/lib/game-rules";
 import { staysPut } from "@/lib/stays-put";
 import type { Task } from "@/lib/tasks";
 import { formatTime, localDate, minuteOfDay } from "@/lib/time";
@@ -30,6 +30,8 @@ type Extra = {
   onStart: (task: Task) => void;
   /** Phones: the avatar opens projects and settings. */
   onMenu: () => void;
+  /** The inbox, from the warning that it is costing points. */
+  onInbox: () => void;
 };
 
 /** A day's reading order: timed tasks by their clock time, then the ones with no time. */
@@ -41,7 +43,7 @@ const byClock = (a: Task, b: Task) => clockRank(a) - clockRank(b) || a.id - b.id
  * today's list with what each task is worth, then what is left over, the prayers, the Big 3 and the day's blocks.
  */
 export function TodayScreen(props: ScreenProps & Extra) {
-  const { state, now, onOpen, onToggle, onAdd, onQuickAdd, onReschedule, onBig3, onSkip, onStart, onMenu } = props;
+  const { state, now, onOpen, onToggle, onAdd, onQuickAdd, onReschedule, onBig3, onSkip, onStart, onMenu, onInbox } = props;
   const today = localDate(now);
   const game = state.game ?? null;
   const [core, setCore] = useState(false);
@@ -106,6 +108,8 @@ export function TodayScreen(props: ScreenProps & Extra) {
                 ))}
               </Folded>
             )}
+
+            {game && <InboxWarning tasks={state.tasks} startedAt={game.startedAt} now={now} onInbox={onInbox} />}
 
             {missed.length > 0 && (
               <Folded title="Missed" count={missed.length} hint="Not done, and kept on their own day. Skip one, or move it yourself.">
@@ -407,6 +411,30 @@ function FocusCard({ tasks, today, worth, areaName, onToggle, onStart }: { tasks
   );
 }
 
+/**
+ * His inbox rule (17 Dec): items left there undone more than three days cost Discipline every night. Shown once any
+ * do, with what tonight will cost and the way out (do it, give it a day, or delete it).
+ */
+function InboxWarning({ tasks, startedAt, now, onInbox }: { tasks: Task[]; startedAt: string; now: Date; onInbox: () => void }) {
+  const stale = staleInbox(tasks, startedAt, now);
+  if (stale.length === 0) return null;
+  return (
+    <section className={`${CARD} flex items-center gap-3 p-[18px]`} aria-label="Inbox">
+      <div className="min-w-0 flex-1">
+        <h2 className="text-[17px] font-semibold">
+          Inbox <span className="font-normal text-secondary">· {stale.length} waiting over {POINTS.inboxDays} days</span>
+        </h2>
+        <p className="text-[13px] text-secondary">
+          <span className="font-semibold text-loss">{signed(inboxPoints(stale.length))} XP</span> Discipline at 23:00. Do them, give them a day, or delete them.
+        </p>
+      </div>
+      <button type="button" onClick={onInbox} className="h-9 shrink-0 rounded-full bg-primary-soft px-3.5 text-[13px] font-semibold text-primary-ink">
+        Open
+      </button>
+    </section>
+  );
+}
+
 /** Today's five prayers: tap one to mark it prayed (+10 Faith when marked before the next one starts). */
 function Prayers({ state, now, onToggle }: Pick<ScreenProps, "state" | "now" | "onToggle">) {
   const today = localDate(now);
@@ -486,12 +514,12 @@ function Big3Card({ state, today, hour, onBig3, onToggle, onOpen }: { state: Scr
     <section className={`${CARD} p-[18px]`} aria-label="Big 3">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h2 className="text-[17px] font-semibold">{day === today ? "Today's Big 3" : "Tomorrow's Big 3"}</h2>
+          <h2 className="text-[17px] font-semibold whitespace-nowrap">{day === today ? "Today's Big 3" : "Tomorrow's Big 3"}</h2>
           <p className={`text-[13px] ${day !== today && planned ? "font-semibold text-gain" : "text-secondary"}`}>{sub}</p>
         </div>
         <div className="grid shrink-0 grid-cols-2 rounded-[10px] bg-page p-0.5" role="tablist" aria-label="Which day">
           {[today, tomorrow].map((option) => (
-            <button key={option} type="button" role="tab" aria-selected={day === option} onClick={() => (setDay(option), setPicking(false))} className={`h-8 rounded-[8px] px-3 text-[13px] font-semibold ${day === option ? "bg-background shadow-sm" : "text-secondary"}`}>
+            <button key={option} type="button" role="tab" aria-selected={day === option} onClick={() => (setDay(option), setPicking(false))} className={`h-8 rounded-[8px] px-2.5 text-[13px] font-semibold ${day === option ? "bg-background shadow-sm" : "text-secondary"}`}>
               {option === today ? "Today" : "Tomorrow"}
             </button>
           ))}

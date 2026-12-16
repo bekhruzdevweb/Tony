@@ -228,6 +228,30 @@ describe("sleep, reminders and money", () => {
   });
 });
 
+describe("the inbox (his rule, 17 Dec)", () => {
+  it("costs five a night for each item left in the inbox over three days, at most 25, counted from the game's start", async () => {
+    // From before the game began: its three days start when the game did, on 16 Dec 09:00.
+    task({ title: "Old idea", created_at: at("2026-12-01T10:00").toISOString() });
+    task({ title: "Buy a microphone stand", created_at: at("2026-12-16T09:00").toISOString() });
+    task({ title: "New today", created_at: at("2026-12-19T20:00").toISOString() });
+    await game.settleDay((await game.gameState())!, at("2026-12-18T23:00"));
+    expect(keyed("inbox:")).toHaveLength(0);
+    await game.settleDay((await game.gameState())!, at("2026-12-19T23:00"));
+    expect(keyed("inbox:2026-12-19")).toMatchObject([{ points: -10, category: "discipline", reason: "2 inbox items left undone over 3 days" }]);
+    for (let n = 0; n < 6; n += 1) task({ title: `Saved reel ${n}`, created_at: at("2026-12-16T10:00").toISOString() });
+    await game.settleDay((await game.gameState())!, at("2026-12-20T23:00"));
+    expect(keyed("inbox:2026-12-20")).toMatchObject([{ points: -25, reason: "8 inbox items left undone over 3 days" }]);
+  });
+
+  it("leaves alone what was done, given a day or deleted", async () => {
+    task({ title: "Done one", status: "done", created_at: at("2026-12-10T10:00").toISOString() });
+    task({ title: "Planned one", due_at: "2026-12-22T10:00", created_at: at("2026-12-10T10:00").toISOString() });
+    task({ title: "Deleted one", status: "dropped", created_at: at("2026-12-10T10:00").toISOString() });
+    await game.settleDay((await game.gameState())!, at("2026-12-20T23:00"));
+    expect(keyed("inbox:")).toHaveLength(0);
+  });
+});
+
 describe("what he sees", () => {
   it("puts the level and today's points on the board, with the sleep button at night", async () => {
     const reel = task({ title: "Upload reel", due_at: "2026-12-16T12:00", duration_minutes: 45, project_id: area("Content creation") });
@@ -278,9 +302,25 @@ describe("what he sees", () => {
 
   it("counts the season's days with his 12-week year when one is running", async () => {
     state.db.insert("cycles", { start_on: "2026-12-10" });
-    expect(await game.seasonOf((await game.gameState())!, at("2026-12-16T13:00"))).toEqual({ season: 1, day: 7 });
+    expect(await game.seasonOf((await game.gameState())!, at("2026-12-16T13:00"))).toEqual({ season: 1, day: 7, start: "2026-12-10" });
     const view = await game.gameForApp(at("2026-12-16T13:00"));
     expect(view).toMatchObject({ season: 1, seasonDay: 7 });
+  });
+
+  it("gives Growth a week: each category's gains and losses, every line, and the season's twelve weeks", async () => {
+    state.db.insert("cycles", { start_on: "2026-12-14" });
+    const reel = task({ title: "Upload reel", due_at: "2026-12-16T12:00", duration_minutes: 45, project_id: area("Content creation") });
+    await toggleFromBoard(reel.id, at("2026-12-16T12:10"));
+    const week = await game.growthFor("2026-12-14", at("2026-12-16T13:40"));
+    expect(week?.monday).toBe("2026-12-14");
+    expect(week?.categories.find((category) => category.id === "work")).toEqual({ id: "work", won: 20, lost: 0 });
+    expect(week?.categories.map((category) => category.id)).toEqual(["discipline", "body", "mind", "work", "finance", "sleep", "faith"]);
+    expect(week?.won).toBe(20);
+    expect(week?.events.some((line) => line.reason === "Upload reel" && line.points === 20)).toBe(true);
+    expect(week?.season).toMatchObject({ number: 1, day: 3, start: "2026-12-14" });
+    expect(week?.season?.weeks).toHaveLength(12);
+    expect(week?.season?.weeks[0]).toEqual({ monday: "2026-12-14", points: (week?.won ?? 0) - (week?.lost ?? 0) });
+    expect(week?.season?.weeks[1]).toEqual({ monday: "2026-12-21", points: 0 });
   });
 
   it("gives the app this month's spending by category, with the latest", async () => {

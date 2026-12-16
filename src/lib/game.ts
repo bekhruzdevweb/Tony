@@ -2,7 +2,7 @@ import "server-only";
 import { InlineKeyboard, type Bot } from "grammy";
 import { retire, sendHtml, track } from "./chat-log";
 import { cycleStatus } from "./cycle-rules";
-import type { AppGame, AppMoney } from "./app-types";
+import type { AppGame, AppGrowth, AppMoney } from "./app-types";
 import { requireDb } from "./db";
 import { logEvent } from "./events";
 import { esc, i } from "./html";
@@ -123,7 +123,7 @@ export async function totals(fromDay?: string, toDay?: string): Promise<Totals> 
  * The season, in step with his 12-week year: Season 1 is the 12 weeks running when the game began, and its day is
  * the cycle's. Without a running cycle, seasons of 84 days are counted from the day the game began.
  */
-export async function seasonOf(state: GameState, now = new Date()): Promise<{ season: number; day: number }> {
+export async function seasonOf(state: GameState, now = new Date()): Promise<{ season: number; day: number; start: string }> {
   const today = localDate(now);
   const { data } = await db().from("cycles").select("start_on").order("start_on");
   const starts = ((data ?? []) as { start_on: string }[]).map((row) => String(row.start_on).slice(0, 10));
@@ -131,10 +131,11 @@ export async function seasonOf(state: GameState, now = new Date()): Promise<{ se
   if (running) {
     const first = starts.findIndex((start) => start <= state.start && cycleStatus(start, state.start).state === "running");
     const season = first >= 0 ? starts.indexOf(running) - first + 1 : 1;
-    return { season: Math.max(1, season), day: cycleStatus(running, today).day };
+    return { season: Math.max(1, season), day: cycleStatus(running, today).day, start: running };
   }
   const days = Math.max(1, R.daysBetween(state.start, today) + 1);
-  return { season: Math.floor((days - 1) / 84) + 1, day: ((days - 1) % 84) + 1 };
+  const season = Math.floor((days - 1) / 84) + 1;
+  return { season, day: ((days - 1) % 84) + 1, start: R.addDays(state.start, (season - 1) * 84) };
 }
 
 async function eventsOf(day: string): Promise<GameEvent[]> {
@@ -519,6 +520,15 @@ export async function settleDay(state: GameState, now = new Date()): Promise<voi
       if ((count ?? 0) === 0) await award({ key: `idle:${category}:${day}`, day, category, points: R.POINTS.idle, reason: `${R.CATEGORY_NAMES[category]}: nothing done for ${R.POINTS.idleDays} days` });
     }
   }
+
+  // The inbox (his rule, 17 Dec): what sits there undone more than three days costs Discipline every night.
+  const inbox = await db().from("tasks").select("id, status, created_at").eq("status", "inbox");
+  if (inbox.error) throw new Error(`settleDay: ${inbox.error.message}`);
+  const stale = R.staleInbox((inbox.data ?? []) as { id: number; status: string; created_at: string }[], state.started_at, now);
+  if (stale.length > 0) {
+    const reason = `${stale.length} inbox ${stale.length === 1 ? "item" : "items"} left undone over ${R.POINTS.inboxDays} days`;
+    await award({ key: `inbox:${day}`, day, category: "discipline", points: R.inboxPoints(stale.length), reason });
+  }
 }
 
 /** Monday 12:00: no weekly plan for this week yet, −150 Discipline. */
@@ -756,6 +766,42 @@ export async function gameForApp(now = new Date()): Promise<AppGame | null> {
     recent: ((recent.data ?? []) as { category: string; points: number; reason: string; created_at: string }[]).map((row) => ({ points: Number(row.points), category: row.category, reason: row.reason, at: row.created_at })),
     earned: [...earned].map(([taskId, points]) => ({ taskId, points })),
     start: state.start,
+    startedAt: state.started_at,
+  };
+}
+
+/**
+ * For Growth (phase 3): one week of the game, Monday first. What each category won and lost (the balance chart),
+ * every gain and loss of the week (the log), and the season's twelve weeks with their points. Null before the game.
+ */
+export async function growthFor(monday: string, now = new Date()): Promise<AppGrowth | null> {
+  const state = await gameState();
+  if (!state) return null;
+  const sunday = R.addDays(monday, 6);
+  const [week, where] = await Promise.all([
+    db().from("xp_events").select("category, points, reason, created_at").gte("day", monday).lte("day", sunday).neq("points", 0).order("created_at", { ascending: false }).limit(500),
+    seasonOf(state, now).catch(() => null),
+  ]);
+  if (week.error) throw new Error(`growthFor: ${week.error.message}`);
+  const rows = (week.data ?? []) as { category: string; points: number; reason: string; created_at: string }[];
+  const won = new Map<string, number>();
+  const lost = new Map<string, number>();
+  for (const row of rows) {
+    const points = Number(row.points);
+    if (points > 0) won.set(row.category, (won.get(row.category) ?? 0) + points);
+    else lost.set(row.category, (lost.get(row.category) ?? 0) - points);
+  }
+  // The season's weeks: each one's total, up to this one (the ones ahead have none yet).
+  const today = localDate(now);
+  const weeks = where ? Array.from({ length: 12 }, (_, n) => R.addDays(where.start, n * 7)) : [];
+  const points = await Promise.all(weeks.map((from) => (from > today ? Promise.resolve(null) : totals(from, R.addDays(from, 6)).then(R.totalOf))));
+  return {
+    monday,
+    won: [...won.values()].reduce((sum, value) => sum + value, 0),
+    lost: [...lost.values()].reduce((sum, value) => sum + value, 0),
+    categories: R.CATEGORIES.map((category) => ({ id: category, won: won.get(category) ?? 0, lost: lost.get(category) ?? 0 })),
+    events: rows.map((row) => ({ points: Number(row.points), category: row.category, reason: row.reason, at: row.created_at })),
+    season: where ? { number: where.season, day: where.day, start: where.start, weeks: weeks.map((from, n) => ({ monday: from, points: points[n] ?? 0 })) } : null,
   };
 }
 
@@ -784,7 +830,7 @@ export async function gameForPrompt(now = new Date()): Promise<string | undefine
   const levels = R.categoryLevels(all);
   return [
     `The game (Tony 2.0): ${R.levelLine(R.totalOf(all), state.level)}; today ${R.signed(R.totalOf(today))} XP. Categories (levels 1-100): ${R.CATEGORIES.map((category) => `${R.CATEGORY_NAMES[category]} ${levels[category]}`).join(", ")}.`,
-    "Points come from his tasks (by length and priority), the Big 3 chosen for tomorrow by 23:00, prayers marked on time, Going to bed and I'm up taps (23:30 and 07:00), and spending logged; missed tasks, unanswered reminders and skipped routines cost points. /level shows it all.",
+    `Points come from his tasks (by length and priority), the Big 3 chosen for tomorrow by 23:00, prayers marked on time, Going to bed and I'm up taps (23:30 and 07:00), and spending logged; missed tasks, unanswered reminders and skipped routines cost points, and so does every inbox item left undone over ${R.POINTS.inboxDays} days (${R.POINTS.inboxStale} each at 23:00, at most ${R.POINTS.inboxWorst} a night: do it, give it a day or delete it). /level shows it all.`,
   ].join("\n");
 }
 

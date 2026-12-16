@@ -98,6 +98,19 @@ export type AppGame = {
   /** What each task ticked today earned (its points and a main priority's bonus). */
   earned: { taskId: number; points: number }[];
   start: string;
+  /** When the game began: the inbox rule counts an item's days from here at the earliest. */
+  startedAt: string;
+};
+
+/** One week of the game, for Growth (Tony 2.0, phase 3): what each category won and lost, every line, and the season. */
+export type AppGrowth = {
+  monday: string;
+  won: number;
+  lost: number;
+  categories: { id: string; won: number; lost: number }[];
+  events: { points: number; category: string; reason: string; at: string }[];
+  /** The season (his 12-week year): its number, today's day in it, and each of its 12 weeks' points. */
+  season: { number: number; day: number; start: string; weeks: { monday: string; points: number }[] } | null;
 };
 
 /** His spending (Tony 2.0), in so'm. */

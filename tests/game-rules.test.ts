@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as R from "../src/lib/game-rules";
 import {
   addDays,
   basePoints,
@@ -207,5 +208,26 @@ describe("the night report and /level", () => {
     expect(view.categories[2]).toBe("Mind · Level 1 · +40 this week");
     // Zero-point lines (a first move) stay out of the log.
     expect(view.log).toHaveLength(4);
+  });
+});
+
+describe("the inbox rule (17 Dec)", () => {
+  const now = new Date("2026-12-20T18:00:00Z");
+  const started = "2026-12-16T04:00:00Z";
+  it("counts what sat in the inbox over three days, from the game's start at the earliest", () => {
+    const tasks = [
+      { id: 1, status: "inbox", created_at: "2026-12-01T10:00:00Z" },
+      { id: 2, status: "inbox", created_at: "2026-12-17T19:00:00Z" },
+      { id: 3, status: "inbox", created_at: "2026-12-17T17:00:00Z" },
+      { id: 4, status: "todo", created_at: "2026-12-01T10:00:00Z" },
+    ];
+    expect(R.staleInbox(tasks, started, now).map((task) => task.id)).toEqual([1, 3]);
+    expect(R.staleInbox(tasks, "2026-12-18T00:00:00Z", now).map((task) => task.id)).toEqual([]);
+  });
+  it("costs five an item, at most 25 a night", () => {
+    expect(R.inboxPoints(0)).toBe(0);
+    expect(R.inboxPoints(1)).toBe(-5);
+    expect(R.inboxPoints(4)).toBe(-20);
+    expect(R.inboxPoints(30)).toBe(-25);
   });
 });
