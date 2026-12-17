@@ -8,6 +8,7 @@ import type { AppResult } from "@/lib/app-types";
 import { loadAppState } from "@/lib/app-state";
 import { getBot, redrawPlanCard } from "@/lib/bot";
 import { appPlanAction, timesFor } from "@/lib/week-plan";
+import { afterWords, big3Before, cardStep, startPlan } from "@/lib/chat-plan";
 import { env } from "@/lib/env";
 import { refreshBoard } from "@/lib/today-board";
 import { handleMessage } from "@/lib/brain/handle";
@@ -118,6 +119,8 @@ export async function POST(request: Request) {
         }
         // Request by request, as in Telegram; if the model fails twice, nothing is saved.
         const replies: string[] = [];
+        // Tomorrow's Big 3 before his words: if they change it, Tony's answer carries the card (plan by voice, 17 Dec).
+        const before = await big3Before().catch(() => undefined);
         for (const item of await handleMessage(text, { channel: "app" })) {
           if (item.kind === "clean") replies.push("The chat in Telegram is cleaned with /clean, sir.");
           else if (item.kind === "failed" || item.kind === "link" || item.kind === "placed" || item.kind === "free" || item.kind === "rules") replies.push(markdownToPlain(item.reply));
@@ -140,6 +143,20 @@ export async function POST(request: Request) {
           }
         }
         reply = replies.join("\n\n");
+        if (before) await afterWords(before);
+        break;
+      }
+
+      // Planning in the chat (phase 5, 17 Dec): Tony's cards, each tap plain code, never the model.
+      case "chat_plan": {
+        const result = await startPlan(body.kind === "week" ? "week" : "tomorrow");
+        if (!result.ok) problem = result.error;
+        break;
+      }
+      case "chat_card": {
+        const result = await cardStep(Number(body.id), body);
+        if (!result.ok) problem = result.error;
+        else if (env.telegramOwnerId !== undefined) await redrawPlanCard(env.telegramOwnerId).catch(() => undefined);
         break;
       }
 

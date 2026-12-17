@@ -166,9 +166,21 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
     if (result.ok && result.reply && tab !== "tony") say(result.reply);
   };
 
-  const voice = async (audio: Blob) => {
+  /** Planning in the chat (phase 5): Tony's first card, from the chat, Today's row or the Week tab. Plain code. */
+  const plan = async (kind: "tomorrow" | "week") => {
+    setTab("tony");
+    await act("chat_plan", { kind });
+  };
+  /** An answer on one of his cards: plain code, never the model. */
+  const answerCard = async (id: number, payload: Record<string, unknown>) => {
+    const result = await act("chat_card", { ...payload, id });
+    if (result.ok) haptic("success");
+    return result.ok;
+  };
+
+  const voice = async (audio: Blob, seconds = 0) => {
     try {
-      const response = await tonyFetch("/api/app/voice", { method: "POST", headers: { "Content-Type": audio.type || "audio/webm" }, body: audio });
+      const response = await tonyFetch("/api/app/voice", { method: "POST", headers: { "Content-Type": audio.type || "audio/webm", "X-Voice-Seconds": String(seconds) }, body: audio });
       const result = await response.json();
       if (result.state) tony.setState(result.state);
       if (!result.ok) say(result.error, "error");
@@ -313,7 +325,7 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
       {tab === "today" && (
         <TodayScreen
           {...screen}
-          onPlanTomorrow={() => (setTab("tony"), void tell("Plan tomorrow"))}
+          onPlanTomorrow={() => void plan("tomorrow")}
           onQuickAdd={tell}
           onReschedule={reschedule}
           onBig3={(action, payload) => void act(action, payload)}
@@ -329,10 +341,10 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
           onGoal={goal}
           onPlan={(action: PlanAction, payload) => void act(action, payload).then((result) => result.ok && result.reply && say(result.reply))}
           onTimes={times}
-          onTony={() => (setTab("tony"), void tell("Let's plan my week"))}
+          onTony={() => void plan("week")}
         />
       )}
-      {tab === "tony" && <ChatScreen state={state} onSend={tell} onVoice={voice} />}
+      {tab === "tony" && <ChatScreen state={state} onSend={tell} onVoice={voice} onPlan={plan} onCard={answerCard} />}
       {tab === "growth" && <GrowthScreen state={state} now={now} onGoal={goal} />}
       {tab === "money" && <MoneyScreen state={state} now={now} onMoney={(action: MoneyAction, payload) => act(action, payload)} />}
       {tab === "inbox" && <InboxScreen {...screen} />}

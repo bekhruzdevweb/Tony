@@ -88,7 +88,12 @@ export async function loadAppState(now = new Date()): Promise<AppState> {
     weekPlan,
     projects: projects.data as AppProject[],
     memory: memory.data as AppMemory[],
-    messages: (messages.data as AppMessage[]).reverse(),
+    // A card (phase 5) rides on Tony's message; his own shows it was a voice note.
+    messages: (messages.data as (AppMessage & { card?: AppMessage["card"] | null; voice_seconds?: number | null })[]).reverse().map(({ card, voice_seconds, ...message }) => ({
+      ...message,
+      ...(card ? { card } : {}),
+      ...(voice_seconds ? { voice: { seconds: voice_seconds } } : {}),
+    })),
     plans: plans.data as AppPlan[],
     settings: {
       brief_morning: clock(settings.brief_morning),

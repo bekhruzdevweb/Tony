@@ -6,6 +6,8 @@ import { refreshBoard } from "@/lib/today-board";
 import { think } from "@/lib/brain";
 import { hasSession } from "@/lib/session";
 import { transcribeAudio } from "@/lib/voice";
+import { afterWords, big3Before } from "@/lib/chat-plan";
+import { lastMessageId, markVoice } from "@/lib/messages";
 
 export const maxDuration = 60;
 
@@ -32,7 +34,13 @@ export async function POST(request: Request) {
   if (!text) return json({ ok: false, error: "I heard only silence, sir." });
 
   try {
+    // What he said changes tomorrow's Big 3? Tony's answer then carries the card (plan by voice, 17 Dec).
+    const [before, since] = await Promise.all([big3Before().catch(() => undefined), lastMessageId().catch(() => undefined)]);
     const { reply } = await think(text, { channel: "app", context: "He said this in a voice note; this is its transcript, so you did hear him." });
+    // His bubble shows it was a voice note, and how long.
+    const seconds = Math.round(Number(request.headers.get("x-voice-seconds")));
+    if (since !== undefined && seconds > 0) await markVoice(since, Math.min(seconds, 600));
+    if (before) await afterWords(before);
     const bot = getBot();
     if (bot && env.telegramOwnerId !== undefined) await refreshBoard(bot, env.telegramOwnerId);
     return json({ ok: true, state: await loadAppState(), reply });

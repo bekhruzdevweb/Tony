@@ -8,21 +8,50 @@ export type AppMessage = { id: number; role: "user" | "tony"; text: string; chan
  * What Telegram cannot show, in the app's chat with Tony (phase 5, 17 Dec: "most of the features should be
  * available in our chat inside the mini app ... so that I only plan inside my app"): a card under Tony's words.
  */
-export type AppChatCard =
-  /** Tomorrow's Big 3 to pick from: what is open, urgent or tied to the week's priorities. */
-  | { kind: "big3"; day: string; options: { id: number; title: string; minutes?: number | null; area?: string | null; urgent?: boolean; pick?: number; at?: string | null; hint?: string | null }[]; points: number; streak: number }
-  /** The day's wrap-up before planning tomorrow: each unfinished task to tomorrow, another day, or drop (his say). */
-  | { kind: "wrapup"; day: string; done: number; total: number; items: { id: number; title: string; minutes: number; chosen?: string | null }[] }
-  /** Sunday's look back before planning: planned against done, each category's points, and what kept moving. */
-  | { kind: "review"; week: string; done: number; planned: number; won: number; lost: number; categories: { id: string; name: string; points: number }[]; movers: { id: number; title: string; moves: number; chosen?: string | null }[] }
-  /** The week's priorities: Tony's suggestions and his own, up to three. */
+export type AppChatCard = (
+  /**
+   * Tomorrow's Big 3 to pick from: what is open, urgent or due. Each keeps a time: its own, or the free times Tony
+   * found where his habits and routine put that kind of work (`slots`, best first, each with its reason).
+   */
+  | { kind: "big3"; day: string; options: AppBig3Option[]; points: number; streak: number }
+  /**
+   * The day's wrap-up before planning tomorrow: each unfinished task to tomorrow, another day (`days`), or dropped,
+   * his say. `chosen`: "tomorrow", a day (YYYY-MM-DD) or "drop".
+   */
+  | { kind: "wrapup"; day: string; done: number; total: number; days: string[]; items: { id: number; title: string; minutes: number; from?: string | null; chosen?: string | null }[] }
+  /**
+   * The look back before planning a week: planned against done, each category's points, and what kept moving (three
+   * moves or more). A mover's `chosen`: "keep", "smaller" or "drop".
+   */
+  | { kind: "review"; week: string; done: number; planned: number; won: number; lost: number; categories: { id: string; name: string; points: number }[]; movers: { id: number; title: string; moves: number; minutes?: number; chosen?: string | null }[] }
+  /** The week's priorities: Tony's suggestions (and why) and his own, up to three. */
   | { kind: "priorities"; week: string; options: { title: string; picked: boolean; why?: string }[] }
-  /** Last week's unfinished, each to give a time, keep for someday or drop. */
-  | { kind: "unfinished"; items: { id: number; title: string; minutes: number; urgent?: boolean; times: string[]; chosen?: string | null; clash?: string | null }[] }
-  /** The week as it stands: each day's load and what is on it. */
-  | { kind: "week"; week: string; days: { day: string; minutes: number; items: { title: string; at: string; urgent?: boolean }[] }[]; points: number }
+  /** Last week's unfinished, each to a free time (`times`, ISO), someday or dropped; `chosen` is one of those. */
+  | { kind: "unfinished"; week: string; items: { id: number; title: string; minutes: number; urgent?: boolean; times: string[]; chosen?: string | null; clash?: string | null }[] }
+  /** The week as it stands: each day's load and what is on it; Finish sets it (by Monday 12:00, +80). */
+  | { kind: "week"; week: string; days: { day: string; minutes: number; items: { title: string; at: string; urgent?: boolean }[] }[]; points: number; finished?: boolean }
   /** A plan made: what it earned and the streak it keeps. */
-  | { kind: "done"; title: string; detail: string; points: string; streak?: string };
+  | { kind: "done"; title: string; detail: string; points: string; streak?: string }
+) & {
+  /** Answered: his choices are kept on it and its buttons are gone. */
+  sealed?: boolean;
+};
+
+/** One task offered for tomorrow's Big 3. `pick`: its place once chosen (1 to 3); `at`: its time, when it has one. */
+export type AppBig3Option = {
+  id: number;
+  title: string;
+  minutes?: number | null;
+  area?: string | null;
+  urgent?: boolean;
+  pick?: number;
+  at?: string | null;
+  hint?: string | null;
+  /** It already has its own time that day: kept unless he changes it. */
+  fixed?: boolean;
+  /** Free times that day for the whole of it, best first, each with why it suits him. */
+  slots?: { at: string; why?: string | null }[];
+};
 export type AppMemory = { id: number; fact: string; created_at: string; layer?: "week" | "month" | "always"; goal?: boolean; confirmed_at?: string; mentions?: number };
 
 export type AppSettings = {

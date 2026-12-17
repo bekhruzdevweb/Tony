@@ -310,19 +310,50 @@ export function HabitsScreen({ state, onCheck }: { state: AppState; onCheck: (ta
  * Tony in the app (phase 5, 17 Dec): the same conversation as Telegram, with a mic, Tony's words drawn (bold, lists),
  * the cards Telegram cannot show (tomorrow's Big 3, the week's priorities and plan), and the plans one tap away.
  */
-export function ChatScreen(props: { state: AppState; onSend: (text: string) => Promise<void>; onVoice: (audio: Blob) => Promise<void> }) {
-  const { state, onSend, onVoice } = props;
+export function ChatScreen(props: {
+  state: AppState;
+  onSend: (text: string) => Promise<void>;
+  onVoice: (audio: Blob, seconds: number) => Promise<void>;
+  /** Planning in the chat (phase 5): Tony's cards, started by a tap, answered in plain code. */
+  onPlan: (kind: "tomorrow" | "week") => Promise<void>;
+  onCard: (id: number, payload: Record<string, unknown>) => Promise<boolean>;
+}) {
+  const { state, onSend, onVoice, onPlan, onCard } = props;
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [micError, setMicError] = useState("");
   const recorder = useRef<MediaRecorder | null>(null);
+  const started = useRef(0);
   const bottom = useRef<HTMLDivElement>(null);
+  const lastCard = useRef<HTMLLIElement>(null);
+  const [answering, setAnswering] = useState<number | null>(null);
   const count = state.messages.length;
+  // Only the newest card can be answered; an older one was left behind.
+  const live = state.messages.findLast((message) => message.role === "tony" && message.card)?.id;
+  const newest = state.messages.at(-1);
 
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "end" });
-  }, [count, pending]);
+    // A new card: its words and top in view (a tall card would otherwise open at its end); else the latest line.
+    if (newest?.card && lastCard.current) lastCard.current.scrollIntoView({ block: "start", behavior: "smooth" });
+    else bottom.current?.scrollIntoView({ block: "end" });
+  }, [count, pending, newest?.card]);
+
+  const answer = async (id: number, payload: Record<string, unknown>) => {
+    if (answering !== null) return false;
+    setAnswering(id);
+    const ok = await onCard(id, payload);
+    setAnswering(null);
+    return ok;
+  };
+  const ask = async (text: string) => {
+    if (pending !== null) return;
+    setPending(text);
+    if (text === "Plan tomorrow") await onPlan("tomorrow");
+    else if (text === "Plan my week") await onPlan("week");
+    else await onSend(text);
+    setPending(null);
+  };
 
   const send = async () => {
     const text = draft.trim();
@@ -347,10 +378,11 @@ export function ChatScreen(props: { state: AppState; onSend: (text: string) => P
         const audio = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
         if (audio.size === 0) return;
         setPending("Voice note…");
-        await onVoice(audio);
+        await onVoice(audio, Math.max(1, Math.round((Date.now() - started.current) / 1000)));
         setPending(null);
       };
       recorder.current = rec;
+      started.current = Date.now();
       rec.start();
       setRecording(true);
     } catch {
@@ -370,7 +402,7 @@ export function ChatScreen(props: { state: AppState; onSend: (text: string) => P
             const previous = state.messages[index - 1];
             const newDay = !previous || localDate(new Date(previous.created_at)) !== localDate(new Date(message.created_at));
             return (
-              <li key={message.id}>
+              <li key={message.id} ref={message.card && index === count - 1 ? lastCard : undefined} className={message.card ? "scroll-mt-3" : undefined}>
                 {newDay && <p className="my-3 text-center text-caption text-secondary">{formatLongDate(new Date(message.created_at))}</p>}
                 <div className={`flex ${mine ? "justify-end" : "justify-start"}`}>
                   <div className={`max-w-[85%] rounded-[20px] px-3.5 py-2 ${mine ? "rounded-br-md bg-primary text-white" : "rounded-bl-md bg-surface"}`}>
@@ -381,7 +413,7 @@ export function ChatScreen(props: { state: AppState; onSend: (text: string) => P
                     <p className={`mt-0.5 text-right text-[11px] ${mine ? "text-white/70" : "text-secondary"}`}>{formatTime(new Date(message.created_at))}</p>
                   </div>
                 </div>
-                {!mine && message.card && <ChatCardView card={message.card} />}
+                {!mine && message.card && <ChatCardView card={message.card} live={message.id === live} busy={answering === message.id} onAnswer={(payload) => answer(message.id, payload)} />}
               </li>
             );
           })}
@@ -410,7 +442,7 @@ export function ChatScreen(props: { state: AppState; onSend: (text: string) => P
         }}
       >
         <div className={PAGE}>
-          <QuickAsks disabled={pending !== null || recording} onAsk={(ask) => (setPending(ask), void onSend(ask).finally(() => setPending(null)))} />
+          <QuickAsks disabled={pending !== null || recording || answering !== null} onAsk={(text) => void ask(text)} />
         </div>
         <div className={`${PAGE} flex items-center gap-2`}>
         <button

@@ -283,6 +283,19 @@ budget and last month, where it goes and comes from, highlights and every line (
 Telegram a plain money line ("45k taxi", "+4.5m salary") is logged in code, never through the AI, with Undo and
 Change category; a reminder, a plan, a time, a question or a count ("10k steps") still goes to Tony.
 
+Tony in the app (phase 5, 17 Dec, "so that I only plan inside my app", on his phone too) plans in the chat with
+cards under Tony's words (migration `0041_chat_cards.sql`). Plan tomorrow (the chat's button, Today's nightly row
+from the evening brief's time, or his own words): today's wrap-up (each one-off task whose time passed goes to
+tomorrow, another day or out), then tomorrow's Big 3, each with its own time or the best free time where his
+habits and routine put that kind of work, the reason shown, every time changeable; three chosen before 23:00 plan
+tomorrow (+20 Discipline, more on a streak; −20 if not). Plan my week (the button, or the Week tab's "Plan with
+Tony"): the look back at the week before (done against due, each category's points, what moved three times or
+more: keep, make it smaller, drop), the week's priorities, last week's unfinished with free times, the week by day,
+and Finish (+80 by Monday 12:00). Every tap runs Tony's own code, never the model; only the newest card can be
+answered, and an answered card keeps his choices. Words that set tomorrow's Big 3 (typed or a voice note) get the
+card on Tony's answer: the plan made, or the Big 3 so far to finish with taps. The Week tab shows the week at a
+glance; planning itself happens in the chat.
+
 ## Later versions and open questions
 
 Muse-style powers arrive after v1 runs reliably for a month.
