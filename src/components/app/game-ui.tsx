@@ -11,11 +11,10 @@ import { pushBack } from "./telegram";
 /** Each category's colour (globals.css), for dots and bars; text stays ink or secondary. */
 export const CATEGORY_COLOR: Record<Category, string> = {
   discipline: "var(--c-discipline)",
-  body: "var(--c-body)",
+  health: "var(--c-body)",
   mind: "var(--c-mind)",
   work: "var(--c-work)",
   finance: "var(--c-finance)",
-  sleep: "var(--c-sleep)",
   faith: "var(--c-faith)",
 };
 export const colorOf = (category: string) => (isCategory(category) ? CATEGORY_COLOR[category] : "var(--secondary)");

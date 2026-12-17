@@ -26,6 +26,8 @@ export type Flow = {
   facts: string;
   mode: "replan";
   card?: number;
+  /** Begun in the app (phase 4): it has no card in the chat until he opens the planning there. */
+  source?: "app";
   stage: Stage;
   /** The Monday of the week being planned. */
   week: string;

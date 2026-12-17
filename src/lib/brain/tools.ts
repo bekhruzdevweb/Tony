@@ -31,8 +31,8 @@ import { addSubtasks, allDone, findSubtask, progress, removeSubtask, setSubtaskD
 import { normalTag, normalTags, prefixTag, tagsFor } from "../tags";
 import { namesDay } from "./checks";
 import { habitFor, isHabit, streakLine } from "../habits";
-import { logExpense, onMove, spending } from "../game";
-import { EXPENSE_CATEGORIES, EXPENSE_NAMES, som } from "../game-rules";
+import { logExpense, logIncome, moneyForApp, onMove, spending } from "../game";
+import { EXPENSE_CATEGORIES, EXPENSE_NAMES, INCOME_SOURCES, som } from "../game-rules";
 
 const TIME = "YYYY-MM-DDTHH:MM";
 /** What Tony says as himself with the action, shown above the receipt Tony's code adds (Phase 2): one model call, his own words kept. */
@@ -295,11 +295,12 @@ export const TOOLS: ToolDefinition[] = [
   // His spending (Tony 2.0): logged in so'm, by category; it feeds Finance in the game.
   tool(
     "expense",
-    "His spending, in so'm. log: one expense he tells you about (\"spent 45k on taxi\", \"lunch 60 000\", \"paid 300k for Instagram ads\"): amount as a whole number of so'm (45k = 45000, 1.2 mln = 1200000), category food, transport, content (content and ads), family or other, note in his words (what it was for), day YYYY-MM-DD only when it was not today. Several in one message: one call each. \"I spent nothing today\": log with amount 0, category other, note \"nothing spent\". summary: what he spent today, this week and this month (\"how much did I spend?\"). Never invent an amount.",
+    "His money, in so'm. log: one expense he tells you about (\"spent 45k on taxi\", \"lunch 60 000\", \"paid 300k for Instagram ads\"): amount as a whole number of so'm (45k = 45000, 1.2 mln = 1200000), category food, transport, content (content and ads), family or other, note in his words (what it was for), day YYYY-MM-DD only when it was not today. income: money that came in (\"got my salary, 4.5m\", \"Aziz paid 300k for his lessons\", \"+1.2m from group A\"): amount, source salary (his job), groups (his group classes), lessons (one-on-one students), content (sponsors, ads, deals) or other, note in his words (who or what). Several in one message: one call each. \"I spent nothing today\": log with amount 0, category other, note \"nothing spent\". summary: what he spent and what came in, today, this week and this month (\"how much did I spend?\", \"how much did I earn?\"). Never invent an amount.",
     {
-      action: { type: "string", enum: ["log", "summary"] },
-      amount: { type: "integer", description: "log: so'm" },
+      action: { type: "string", enum: ["log", "income", "summary"] },
+      amount: { type: "integer", description: "log and income: so'm" },
       category: { type: "string", enum: [...EXPENSE_CATEGORIES] },
+      source: { type: "string", enum: [...INCOME_SOURCES], description: "income: where it came from" },
       note: { type: "string" },
       day: { type: "string", description: "YYYY-MM-DD, only when it was not today" },
       reply,
@@ -1140,10 +1141,17 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       if (args.action === "summary") {
         const spent = await spending(now);
         const by = Object.entries(spent.byCategory).filter(([, amount]) => amount > 0).map(([category, amount]) => `${EXPENSE_NAMES[category as keyof typeof EXPENSE_NAMES]} ${som(amount)}`);
-        return { ok: true, today: som(spent.today), this_week: som(spent.week), this_month: som(spent.month), month_by_category: by.join(", ") || "nothing yet", latest: spent.recent.map((row) => `${row.spent_on} ${som(row.amount)} ${row.note ?? EXPENSE_NAMES[row.category]}`) };
+        const money = await moneyForApp(now);
+        const came = money?.income ? { came_in_this_week: som(money.income.week), came_in_this_month: som(money.income.month), kept_this_month: som(money.income.month - spent.month) } : {};
+        return { ok: true, today: som(spent.today), this_week: som(spent.week), this_month: som(spent.month), month_by_category: by.join(", ") || "nothing yet", ...came, latest: spent.recent.map((row) => `${row.spent_on} ${som(row.amount)} ${row.note ?? EXPENSE_NAMES[row.category]}`) };
       }
       const amount = typeof args.amount === "number" ? args.amount : Number(args.amount);
       if (!Number.isFinite(amount) || amount < 0) return fail("amount is required: so'm as a whole number (45k is 45000)");
+      if (args.action === "income") {
+        const logged = await logIncome({ amount, source: String(args.source ?? "other"), note: typeof args.note === "string" ? args.note : null, day: typeof args.day === "string" ? args.day : null }, now);
+        if (!logged.ok) return fail(logged.error);
+        return { ok: true, logged: `+${som(amount)}`, day: logged.day, came_in_this_month: som(logged.month), note: "Confirm in one short line with the amount, e.g. \"Noted, sir: +300,000 so'm from Aziz's lessons.\"" };
+      }
       const logged = await logExpense({ amount, category: String(args.category ?? "other"), note: typeof args.note === "string" ? args.note : null, day: typeof args.day === "string" ? args.day : null }, now);
       if (!logged.ok) return fail(logged.error);
       return {

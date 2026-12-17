@@ -6,7 +6,8 @@ import { markdownToPlain } from "@/lib/rich";
 import { formatTime, localDate } from "@/lib/time";
 import type { AppResult } from "@/lib/app-types";
 import { loadAppState } from "@/lib/app-state";
-import { getBot } from "@/lib/bot";
+import { getBot, redrawPlanCard } from "@/lib/bot";
+import { appPlanAction, timesFor } from "@/lib/week-plan";
 import { env } from "@/lib/env";
 import { refreshBoard } from "@/lib/today-board";
 import { handleMessage } from "@/lib/brain/handle";
@@ -20,7 +21,7 @@ import { updateSettings } from "@/lib/settings";
 import { moveToLane } from "@/lib/actions";
 import { habitFor, isHabit, streakLine } from "@/lib/habits";
 import { finishTask } from "@/lib/recurrence";
-import { revokeDone } from "@/lib/game";
+import { deleteLine, logExpense, logIncome, revokeDone, setBudget, updateLine } from "@/lib/game";
 import type { Task } from "@/lib/tasks";
 
 // Chat goes through the AI model, which can take a few seconds.
@@ -53,6 +54,8 @@ export async function POST(request: Request) {
   try {
     let reply: string | undefined;
     let problem: string | undefined;
+    /** Free times for a task the week's planning asks about (plan_times). */
+    let times: string[] | undefined;
 
     switch (body.action) {
       // The same code the AI's tools use, so app and Telegram behave alike.
@@ -262,6 +265,50 @@ export async function POST(request: Request) {
         break;
       }
 
+      // Planning the week in the app (Tony 2.0, phase 4): the same steps as the Telegram card's taps, in plain code.
+      case "plan_place":
+      case "plan_someday":
+      case "plan_skip":
+      case "plan_keep":
+      case "plan_finish":
+      case "plan_pick": {
+        const result = await appPlanAction(body.action, body);
+        if (result.failed) problem = result.toast || "That did not go through";
+        else reply = result.toast;
+        if (env.telegramOwnerId !== undefined) await redrawPlanCard(env.telegramOwnerId);
+        break;
+      }
+      // Money (phase 6, 17 Dec): lines spent and earned, fixed or taken back, and the budget. Plain code, no AI.
+      case "expense_add":
+      case "income_add": {
+        const line = { amount: Number(body.amount), note: typeof body.note === "string" ? body.note : null, day: typeof body.day === "string" ? body.day : null };
+        const result = body.action === "income_add" ? await logIncome({ ...line, source: String(body.source ?? "other") }) : await logExpense({ ...line, category: String(body.category ?? "other") });
+        if (!result.ok) problem = result.error;
+        break;
+      }
+      case "expense_update":
+      case "income_update": {
+        const result = await updateLine(body.action === "income_update" ? "income" : "expenses", Number(body.id), { amount: body.amount, category: body.category, source: body.source, note: body.note, day: body.day });
+        if (!result.ok) problem = result.error;
+        break;
+      }
+      case "expense_delete":
+      case "income_delete": {
+        const result = await deleteLine(body.action === "income_delete" ? "income" : "expenses", Number(body.id));
+        if (!result.ok) problem = result.error;
+        break;
+      }
+      case "budget_set": {
+        const result = await setBudget({ month: body.month, limits: body.limits });
+        if (!result.ok) problem = result.error;
+        break;
+      }
+
+      case "plan_times": {
+        times = await timesFor(Number(body.id));
+        break;
+      }
+
       default:
         return json({ ok: false, error: "Unknown action" }, 400);
     }
@@ -271,7 +318,7 @@ export async function POST(request: Request) {
     if (bot && env.telegramOwnerId !== undefined) await refreshBoard(bot, env.telegramOwnerId);
 
     const state = await loadAppState();
-    return problem ? json({ ok: false, error: problem, state }) : json({ ok: true, state, reply });
+    return problem ? json({ ok: false, error: problem, state }) : json({ ok: true, state, reply, ...(times ? { times } : {}) });
   } catch (error) {
     console.error(`App action ${body.action} failed:`, error);
     return json({ ok: false, error: "That did not go through. Please try again." }, 500);

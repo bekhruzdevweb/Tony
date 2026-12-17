@@ -8,7 +8,7 @@ import { OPEN_STATUSES } from "./tasks";
 import { getSettings, updateSettings } from "./settings";
 import { localDate } from "./time";
 import { weekGoals } from "./week-goals";
-import { flowPrompt, loadFlow, planFacts } from "./week-plan";
+import { cardFlow, flowPrompt, planFacts } from "./week-plan";
 import { weekStart } from "./week-rules";
 import { factsForPrompt, historyFacts, opener, type WeekFacts } from "./week-review-rules";
 
@@ -58,7 +58,8 @@ export async function weekTalkForPrompt(now = new Date()): Promise<string | unde
   if (!state?.at || now.getTime() - new Date(state.at).getTime() > TALK_HOURS * 60 * 60_000) return undefined;
   // Planning the week together (10 Dec): the card leads; Tony's words only move it on.
   if (state.mode === "replan") {
-    const flow = await loadFlow(now);
+    // Only a planning with its card in the chat steers his chat; one begun in the app does not (phase 4).
+    const flow = await cardFlow(now);
     return flow ? flowPrompt({ ...flow, facts: await planFacts(now).catch(() => flow.facts) }) : undefined;
   }
   return [

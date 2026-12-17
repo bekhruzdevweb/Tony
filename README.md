@@ -39,7 +39,11 @@ Spec: [docs/SPEC.md](docs/SPEC.md).
 | M | App: bright Apple-style theme, pictures, motion; Today as List or Week (seven days side by side, each a short list), the list in three boxes (Urgent, Important, Small tasks) | Awaiting his check |
 | 2.1 | Tony 2.0, phase 1: the game engine in Telegram. Seven categories, points and Strict losses, one level 1–100 that never drops (rings at 10, 30, 60) and a level per category, prayers and sleep taps, spending in so'm, the 23:00 night report, `/level`. Plan: [Tony 2.0 plan](https://claude.ai/artifact/Hc2hWgfeWziicy3TQ6enGM) | Live since 16 Dec 07:18 (migration `0038_game.sql` applied); runs a week before the numbers are tuned. `/level` and the night report are rich cards |
 | 2.2 | Tony 2.0, phase 2: the new white look and Today. Five tabs (Today, Week, Tony, Growth, Money; a slim sidebar on wide screens with Inbox, Search, Habits, Filters and the life areas under "More"). Today: the level card with the core (dimmed on a day in the red; a tap opens "My core" with its five stages and Watch evolution), the week in points, the focus of the day with a 25/5 timer, today's list with what each task is worth or earned, Overdue and Missed folded, the prayers (the one whose time it is marked "now"), the Big 3 (tomorrow's in the evening, +20 XP by 23:00) and the time blocks. Week: the calendar with the week's priorities folded on top. Growth and Money: first simple versions (levels, the latest gains and losses, the 12-week year; this month's spending). A tick shows what it earned; an untick takes it back, a prayer's too | Live since 16 Dec 18:43; approved |
-| 2.3 | Tony 2.0, phase 3: Growth. The balance chart of the seven categories: "Week" (what each won, blue, and lost, red dashed, on one scale, any week back to the game's start) and "Levels" (each category's level, the mockup's chart). Each category opens to what gains and loses it, the week's plus and minus and the next level. The week's log of every gain and loss with its totals; the season as his 12-week year's twelve weeks, green or red by their points, with its goals. The week is read from `/api/app/growth` when the tab opens, so the polled state stays small. With it, his inbox rule (see "The game") and a warning on Today, with Open, once it costs points | Live since 17 Dec; waiting for his OK before phase 4 (Week) |
+| 2.3 | Tony 2.0, phase 3: Growth. The balance chart of the seven categories: "Week" (what each won, blue, and lost, red dashed, on one scale, any week back to the game's start) and "Levels" (each category's level, the mockup's chart). Each category opens to what gains and loses it, the week's plus and minus and the next level. The week's log of every gain and loss with its totals; the season as his 12-week year's twelve weeks, green or red by their points, with its goals. The week is read from `/api/app/growth` when the tab opens, so the polled state stays small. With it, his inbox rule (see "The game") and a warning on Today, with Open, once it costs points | Live since 17 Dec 00:55; approved. Since 17 Dec 02:23 (his pick) the chart is the Levels web only, and ‹ This week › heads the week's log |
+
+| 2.4 | Tony 2.0, phase 4: planning the week in the app (Week tab: Plan, Calendar). The week's priorities (Tony's suggestions as chips), last week's unfinished each with a time, a clash with a free time to move to, the week's load by day (6 hours makes a day full), "Plan with Tony", and Finish (+80 by Monday 12:00). The same planning as the Telegram card, in step: a change in one redraws the other in place | Live since 17 Dec; approved (screenshots, 17 Dec) |
+| 2.5 | Health (17 Dec, his correction: "body and sleep can be one thing"): six categories, Body and Sleep are Health; their points move with them (migration `0039_health.sql`); three days with no health task still cost Health, whatever the sleep taps | Live since 17 Dec; database update `0039` to be run |
+| 2.6 | Tony 2.0, phase 6: Money, drawn again on 17 Dec ("be more creative ... like an Apple UX designer"). The month as a card (what he kept, in and out; its colours where the money went, the core as its chip) over a light that turns warm when more goes out than comes in; Quick log (one tap for what he buys again and again, with Undo); the + keypad (Spent or Earned, a 000 key, categories and sources as icons); the spending pace as a line against the budget and last month; Where it goes / comes from; Highlights; Activity. Income by source (salary, groups, 1-on-1, content, other) and the budget (migration `0040_money.sql`). In Telegram, "45k taxi" or "+4.5m salary" is logged at once in plain code, with Undo and Change category | Live since 17 Dec; database update `0040` to be run |
 
 ## The game (Tony 2.0, phase 1)
 
@@ -49,8 +53,9 @@ names what happened, with the reason that shows in his log. The rules and number
 
 - **Season 1** starts the first minute the database has migration `0038_game.sql`: Level 1, and nothing from
   before that moment counts against him.
-- **Categories:** Discipline, Body, Mind, Work, Finance, Sleep, Faith. A task feeds the category of its area
-  (Content creation, Teaching and Business are Work; IELTS and Personal development are Mind; Health is Body;
+- **Categories:** Discipline, Health, Mind, Work, Finance, Faith (six since 17 Dec: Body and Sleep became Health,
+  and the points stored under their names count as Health). A task feeds the category of its area (Content
+  creation, Teaching and Business are Work; IELTS and Personal development are Mind; Health and sleep are Health;
   prayers are Faith), else the words in its title; plain errands feed Discipline.
 - **Earned as it happens:** a task done (10 for 15 minutes up to 60 for two hours; urgent ×1.5, important ×1.2;
   streaks ×1.1/×1.25/×1.5; half on a later day; 5 at most when added and ticked within 10 minutes; after 300 in a
@@ -61,8 +66,8 @@ names what happened, with the reason that shows in his log. The rules and number
   unanswered for two hours −5; a prayer not marked by the next one −15; a late sleep tap −10 for each half hour
   (no tap −10).
 - **23:00 settlement and night report:** missed tasks (their points and −10 Discipline), a clean day +30,
-  tomorrow not planned −40, two days without spending logged −10, three days with nothing in Body, Mind or Work
-  −20, and (his rule, 17 Dec) every inbox item left undone over three days −5 Discipline, at most −25 a night,
+  tomorrow not planned −40, two days without spending logged −10, three days with nothing in Health (its tasks;
+  sleep taps do not count), Mind or Work −20, and (his rule, 17 Dec) every inbox item left undone over three days −5 Discipline, at most −25 a night,
   its three days counted from the game's start at the earliest; then the night report (the day by category, every
   loss with its reason) with [Going to bed].
 - **Levels:** the overall level never goes backwards (losses show as points below its floor); category levels
@@ -70,7 +75,8 @@ names what happened, with the reason that shows in his log. The rules and number
   of the core (`public/core/`).
 - **Where he sees it:** a line on the pinned Today list (level, today's points; yesterday's change in the
   morning), [Going to bed] from 21:00 and [I'm up] from 04:00 on the list until tapped (`/bed`, `/up` typed
-  work too), `/level`, and "spent 45k on taxi" (the `expense` tool).
+  work too), `/level`, and money: "45k taxi" or "+4.5m salary" logged at once in plain code (game-rules
+  `moneyLine`), anything said in more words through the `expense` tool (log, income, summary).
 
 ## Phase 1 setup (about 10 minutes, all doable on a phone)
 

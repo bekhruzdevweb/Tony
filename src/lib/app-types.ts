@@ -113,13 +113,61 @@ export type AppGrowth = {
   season: { number: number; day: number; start: string; weeks: { monday: string; points: number }[] } | null;
 };
 
+/**
+ * Planning the week in the app (Tony 2.0, phase 4), in step with the Telegram card: the week being planned, its
+ * priorities, last week's unfinished with a time (or not) for each, a clash Tony found, and the week's load.
+ */
+export type AppWeekPlan = {
+  /** The Monday of the week being planned. */
+  week: string;
+  goals: { id: number; title: string; done: boolean }[];
+  /** Priorities he might pick: last week's unfinished ones, overdue work, the 12-week goals. */
+  suggestions: string[];
+  /** Last week's unfinished, in the planning's order. */
+  items: { id: number; title: string; minutes: number; urgent: boolean; at: string | null; state: "open" | "planned" | "someday" | "skipped" | "done" }[];
+  /** Missed routines (they come round anyway), until moved on. */
+  routines: number;
+  clash: { id: number; with: string; at: string; urgent: boolean; free?: string } | null;
+  /** Minutes planned on each day of the week, Monday first. */
+  load: { day: string; minutes: number }[];
+  /** The week is set (the game's +80 counted, or the planning finished). */
+  finished: boolean;
+  /** Monday 12:00 of the week: finished by then, +80 Discipline. */
+  deadline: string;
+  /** A card in the Telegram chat shows the same planning. */
+  onTelegram: boolean;
+};
+
 /** His spending (Tony 2.0), in so'm. */
 export type AppMoney = {
   today: number;
   week: number;
   month: number;
   byCategory: { id: string; name: string; amount: number }[];
-  recent: { id: number; amount: number; category: string; note: string | null; day: string }[];
+  /** This month's expenses, newest first (`at`: when he logged it). */
+  recent: { id: number; amount: number; category: string; note: string | null; day: string; at?: string }[];
+  /** His monthly budget and each category's limit, in so'm; null until he sets one (phase 6). */
+  budget?: { month: number; limits: Record<string, number> } | null;
+  /** This month's spending, day by day. */
+  days?: { day: string; amount: number }[];
+  /** This week's spending by category. */
+  weekByCategory?: { id: string; amount: number }[];
+  /** What he had spent last month by the same day of the month. */
+  lastMonthToDate?: number | null;
+  /** Last month's spending added up day by day (index 0 is the 1st), for the pace chart's grey line. */
+  lastMonthCumulative?: number[];
+  /** What he buys again and again (the same words, its usual amount), for one-tap logging. */
+  frequent?: { note: string; amount: number; category: string }[];
+  /** What came in (17 Dec): this month and week, by source, the latest, what repeats, and last month's whole. */
+  income?: {
+    month: number;
+    week: number;
+    bySource: { id: string; amount: number }[];
+    weekBySource?: { id: string; amount: number }[];
+    recent: { id: number; amount: number; source: string; note: string | null; day: string; at?: string }[];
+    frequent?: { note: string; amount: number; source: string }[];
+    lastMonth?: { earned: number; spent: number } | null;
+  };
 };
 
 export type AppState = {
@@ -144,8 +192,10 @@ export type AppState = {
   game?: AppGame | null;
   /** This month's spending; null before migration 0038. */
   money?: AppMoney | null;
+  /** The week's planning (phase 4); null when there is nothing to show. */
+  weekPlan?: AppWeekPlan | null;
   settings: AppSettings;
   status: AppStatus;
 };
 
-export type AppResult = { ok: true; state: AppState; reply?: string } | { ok: false; error: string; state?: AppState };
+export type AppResult = { ok: true; state: AppState; reply?: string; /** Free times for a task (plan_times). */ times?: string[] } | { ok: false; error: string; state?: AppState };

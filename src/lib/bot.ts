@@ -3,7 +3,7 @@ import { Bot, Context, InlineKeyboard, InputFile } from "grammy";
 import type { Message, MessageOrigin, Update } from "grammy/types";
 import { askForSlot, keyboardOf, runAction } from "./actions";
 import { endWeekTalk, startWeekTalk } from "./week-review";
-import { flowAction, flowView, loadFlow, saveFlow, startFlow } from "./week-plan";
+import { cardFlow, flowAction, flowView, loadFlow, saveFlow, startFlow } from "./week-plan";
 import { backToInbox, markTop, nextTask, openWeekSession, otherDay, placeOn, setTime, settle, summary as weekSummary, timeStep } from "./week-session";
 import { answerFreeTime, freeTimeList, backToFreeTime } from "./free-time";
 import { laterToday } from "./followups";
@@ -44,7 +44,8 @@ import { askedToSend, asksForMedia, pointsAtMedia, loadMedia, mediaCaption, medi
 import { logMessage } from "./messages";
 import { handlePollAnswer } from "./polls";
 import { finishTask } from "./recurrence";
-import { redrawNightReport, sendLevel, tapSleep } from "./game";
+import { deleteLine, logMoneyLine, moneyLogged, redrawNightReport, sendLevel, tapSleep, updateLine } from "./game";
+import { EXPENSE_CATEGORIES, EXPENSE_NAMES, INCOME_NAMES, INCOME_SOURCES, moneyLine } from "./game-rules";
 import { applyPlan, buildPlan, dismissPlan, loadPlan, notePlanMessage, planView, removePlanItem, shiftPlanItem } from "./planner";
 import { parseAction } from "./reminder-messages";
 import { addScheduledTask, otherReminderMessages, scheduleReminder, taskForReminderMessage, taskForTrackedMessage } from "./reminders";
@@ -95,6 +96,19 @@ const OUTCOME_MARK = "\n\n— ";
 export type TonyBot = Bot & { burst?: (updates: Update[]) => Promise<void> };
 
 /** The bot, or undefined while TELEGRAM_BOT_TOKEN is not set. */
+/** The week card's redraw, set when the bot is made (it lives with the bot's message helpers). */
+let planCardDrawer: ((chatId: number, existing: number) => Promise<void>) | undefined;
+
+/**
+ * After a change to the week's planning in the app (phase 4): its card in the chat, if there is one, redrawn in
+ * place, so the two always show the same planning.
+ */
+export async function redrawPlanCard(chatId: number): Promise<void> {
+  const flow = await loadFlow().catch(() => undefined);
+  if (flow?.card === undefined || !getBot()) return;
+  await planCardDrawer?.(chatId, flow.card).catch((error) => console.error("Could not redraw the week card:", error));
+}
+
 export function getBot(): Bot | undefined {
   const token = env.telegramBotToken;
   if (!token) return undefined;
@@ -460,6 +474,39 @@ export function getBot(): Bot | undefined {
     const tappedText = tapped && "text" in tapped && tapped.text ? tapped.text : tapped && "caption" in tapped && tapped.caption ? tapped.caption : undefined;
     // What the message said before any outcome was written into it, safe to send back as HTML.
     const base = tappedText === undefined ? undefined : emphasise(tappedText.split(OUTCOME_MARK)[0]);
+
+    // A line of money logged from one message ("m:u|c|s:e|i:<id>[:<category>]"): Undo, or another category or source.
+    // Plain code: taps never go through the AI.
+    if (payload.startsWith("m:")) {
+      const [, act, kind, rawId, group] = payload.split(":");
+      const table = kind === "i" ? "income" : "expenses";
+      const id = Number(rawId);
+      if (act === "u") {
+        const line = await moneyLogged(table, id).catch(() => undefined);
+        const done = await deleteLine(table, id);
+        await ctx.answerCallbackQuery(done.ok ? "Undone" : "That did not go through, sir.").catch(() => undefined);
+        if (done.ok) await ctx.editMessageText(line ? line.split("\n")[0].replace("✓ <b>Logged</b>", "↩ <b>Undone</b>") : "↩ <b>Undone</b>", { parse_mode: "HTML" }).catch(() => undefined);
+        return;
+      }
+      if (act === "c") {
+        const keyboard = new InlineKeyboard();
+        const groups: readonly string[] = table === "income" ? INCOME_SOURCES : EXPENSE_CATEGORIES;
+        groups.forEach((id2, index) => {
+          keyboard.text(table === "income" ? INCOME_NAMES[id2 as keyof typeof INCOME_NAMES] : EXPENSE_NAMES[id2 as keyof typeof EXPENSE_NAMES], `m:s:${kind}:${id}:${id2}`);
+          if (index % 3 === 2) keyboard.row();
+        });
+        await ctx.answerCallbackQuery().catch(() => undefined);
+        await ctx.editMessageReplyMarkup({ reply_markup: keyboard }).catch(() => undefined);
+        return;
+      }
+      if (act === "s" && group) {
+        const changed = await updateLine(table, id, table === "income" ? { source: group } : { category: group });
+        const line = changed.ok ? await moneyLogged(table, id).catch(() => undefined) : undefined;
+        await ctx.answerCallbackQuery(line ? "Changed" : "That did not go through, sir.").catch(() => undefined);
+        if (line) await ctx.editMessageText(line, { parse_mode: "HTML", reply_markup: moneyKeyboard(table, id) }).catch(() => undefined);
+        return;
+      }
+    }
 
     // The pinned Today message ("td:<task>" or "td:add"). The message itself
     // is redrawn after every update, so the handler only has to make the change.
@@ -1477,6 +1524,16 @@ export function getBot(): Bot | undefined {
    * the chat holds the pinned list and Tony's answers. Not a message with a link, a photo, a file or a post he
    * forwarded (those are things he keeps), and nothing when the answer failed: then he may want to send it again.
    */
+  /** Under a logged line of money: Undo, and another category (or source). */
+  const moneyKeyboard = (table: "expenses" | "income", id: number) =>
+    new InlineKeyboard().text("Undo", `m:u:${table[0]}:${id}`).text(table === "income" ? "Change source" : "Change category", `m:c:${table[0]}:${id}`);
+
+  /** Tony asked something in the last half hour, so his next message is its answer, not money to log. */
+  const waitingForAnswer = async () => {
+    const settings = await getSettings().catch(() => undefined);
+    return Boolean(settings?.pending_note && settings.pending_note_at && Date.now() - Date.parse(settings.pending_note_at) < 30 * 60_000);
+  };
+
   const tidyHis = async (chatId: number, messages: Message[]) => {
     for (const message of messages) {
       const words = message.text ?? "";
@@ -1635,7 +1692,7 @@ export function getBot(): Bot | undefined {
    * Tony's messages, posted again at the bottom (the old one removed) when something came after it. Finished, it
    * stays as the week's summary and the planning closes.
    */
-  const drawFlowCard = async (chatId: number, say?: string, existing?: number) => {
+  const drawFlowCard = async (chatId: number, say?: string, existing?: number, inPlace = false) => {
     const flow = await loadFlow();
     if (!flow) return;
     // An outcome's receipt is already on the card, as its chosen priorities.
@@ -1645,7 +1702,9 @@ export function getBot(): Bot | undefined {
     // The list's taps ("When?", "Change") are in its own lines: no "✓ Done" is added beside them.
     const markdown = boldTimes(view.markdown);
     let id = existing;
-    const redrawn = existing !== undefined && !(await buriedUnder(existing)) && (await editMarkdown(bot, chatId, existing, markdown, { keyboard }));
+    // A change made in the app (phase 4) redraws the card where it is; it never posts a new one.
+    const redrawn = existing !== undefined && (inPlace || !(await buriedUnder(existing))) && (await editMarkdown(bot, chatId, existing, markdown, { keyboard }));
+    if (!redrawn && inPlace) return;
     if (!redrawn) {
       id = await sendMarkdown(bot, chatId, markdown, { keyboard });
       // Kept on record as a plan: the next morning's list takes a card left behind with it.
@@ -1658,6 +1717,8 @@ export function getBot(): Bot | undefined {
       if (latest) await saveFlow({ ...latest, card: id });
     }
   };
+
+  planCardDrawer = (chatId, existing) => drawFlowCard(chatId, undefined, existing, true);
 
   /** Planning the week from a button or /week: the card where the planning is, or a new one at step 1; an earlier card goes. */
   const openPlanning = async (chatId: number) => {
@@ -1712,7 +1773,7 @@ export function getBot(): Bot | undefined {
       }
       if (choices && ctx.chat) {
         // During the week talk the question goes into its card, like every other turn of the talk.
-        const planning = await loadFlow().catch(() => undefined);
+        const planning = await cardFlow().catch(() => undefined);
         if (planning) {
           await drawFlowCard(ctx.chat.id, choices.question, planning.card);
           return { reply, confirmed: false, completed: false };
@@ -1738,7 +1799,7 @@ export function getBot(): Bot | undefined {
       // While the week planning is open, Tony's words go into its card, redrawn in place: nothing new is posted
       // (10 Dec: "one message that updates in place"). Anything with buttons of its own (a time to pick, a
       // proposal) is still its own message.
-      const live = ctx.chat && !thought.talk ? await loadFlow().catch(() => undefined) : undefined;
+      const live = ctx.chat && !thought.talk ? await cardFlow().catch(() => undefined) : undefined;
       const plainTurn = !thought.slot && !thought.proposal && !thought.areaAsk && !clash && !thought.libraryChoices?.length && !thought.showRules && !(offerIds?.length) && !thought.sendItems?.length && !thought.askComplete && !options.link;
       if (live && plainTurn && ctx.chat) {
         await drawFlowCard(ctx.chat.id, thought.replyBody ?? reply, live.card);
@@ -2089,6 +2150,19 @@ export function getBot(): Bot | undefined {
     }
     // A forwarded post is material to read, not something he typed.
     if (ctx.message.forward_origin) return shareItem(ctx);
+    // Money in one line ("45k taxi", "+4.5m salary"): logged at once in plain code, with Undo and another category
+    // (17 Dec, "it should be really easy to add expenses"). Not as a reply, nor while Tony waits for an answer.
+    const money = repliedTo ? undefined : moneyLine(text);
+    if (money && !(await waitingForAnswer())) {
+      const logged = await logMoneyLine(money).catch(() => undefined);
+      const line = logged?.ok ? await moneyLogged(logged.table, logged.id, new Date(), logged.points).catch(() => undefined) : undefined;
+      if (logged?.ok && line) {
+        await say(ctx, line, { keyboard: moneyKeyboard(logged.table, logged.id), kind: "confirmation", deleteAfter: hoursFromNow(CONFIRMATION_HOURS) });
+        await tidyHis(ctx.chat.id, [ctx.message]);
+        return;
+      }
+      // Not logged (the database not ready): Tony answers it as usual.
+    }
     await ctx.replyWithChatAction("typing").catch(() => undefined);
     // A link: Tony reads the page and sums it up; Save and Task buttons come under the summary.
     const found = /https?:\/\/[^\s<>"]+/i.exec(text)?.[0]?.replace(/[).,!?]+$/, "");

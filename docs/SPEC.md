@@ -269,6 +269,19 @@ Growth (phase 3) shows the balance chart (a week's gains and losses by category,
 category's sources of points, the week's log and the season's twelve weeks. His inbox rule (17 Dec, "if I put a
 lot of stuff to the inbox and don't do any of them, it also downgrades my level"): every inbox item left undone
 over three days costs −5 Discipline at 23:00, at most −25 a night, counted from the game's start at the earliest.
+Since 17 Dec (his pick) the chart shows the categories' levels only; ‹ This week › moved to the week's log.
+
+The categories are six since 17 Dec: Discipline, Health, Mind, Work, Finance, Faith. His correction ("body and
+sleep can be one thing ... grouped like health"): Body and Sleep are Health, their stored points count as Health
+(migration `0039_health.sql`, which also turns the old names into Health as they are written), and the three-day
+rule counts Health's tasks, not its sleep taps.
+
+Week (phase 4) plans the week in the app as the Telegram card does, in step with it. Money (phase 6, drawn again
+on 17 Dec, "like someone who works at Apple as a UX designer"): spending and income (salary, groups, 1-on-1,
+content, other), the month as a card, one-tap Quick log, a keypad for the rest, the spending pace against the
+budget and last month, where it goes and comes from, highlights and every line (migration `0040_money.sql`). In
+Telegram a plain money line ("45k taxi", "+4.5m salary") is logged in code, never through the AI, with Undo and
+Change category; a reminder, a plan, a time, a question or a count ("10k steps") still goes to Tony.
 
 ## Later versions and open questions
 

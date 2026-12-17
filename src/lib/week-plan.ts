@@ -13,6 +13,7 @@ import { addWeekGoal, removeWeekGoal, type WeekGoal } from "./week-goals";
 import { buttonLabel, isUrgent, planningOrder, suggestPriorities, taskMinutes, upgradeFlow, type Clash, type Flow } from "./week-plan-rules";
 import { planningWeek, shiftDay } from "./week-rules";
 import { onWeekPlanned } from "./game";
+import type { AppWeekPlan } from "./app-types";
 
 /**
  * Planning the week together (10 Dec): one card in the chat, three steps, every step a tap or his words (the
@@ -23,8 +24,10 @@ export type Row = { text: string; data: string; style?: "primary" }[];
 export type FlowView = { markdown: string; rows: Row[] };
 
 const MINUTE = 60_000;
-/** How long the planning stays open after it began. */
+/** How long the planning stays open after it began (or was last touched in the app). */
 const FLOW_HOURS = 4;
+/** A planning begun in the app, untouched this long, is over. */
+const APP_FLOW_HOURS = 72;
 const TZ = "Asia/Tashkent";
 
 const dayName = (day: string) => new Intl.DateTimeFormat("en-GB", { timeZone: TZ, weekday: "short", day: "numeric", month: "short" }).format(parseLocalDateTime(`${day}T12:00`)!);
@@ -33,7 +36,9 @@ const weekday = (at: Date) => new Intl.DateTimeFormat("en-GB", { timeZone: TZ, w
 /** The planning in progress, if any (it lives in settings.week_review, beside the Sunday talk). */
 export async function loadFlow(now = new Date()): Promise<Flow | undefined> {
   const state = ((await getSettings().catch(() => undefined)) as { week_review?: Flow | null } | undefined)?.week_review;
-  if (!state?.at || state.mode !== "replan" || !state.stage || now.getTime() - new Date(state.at).getTime() > FLOW_HOURS * 60 * 60_000) return undefined;
+  // A planning begun in the app (no card in the chat) keeps for days of quiet; the chat's, for a few hours.
+  const hours = state?.source === "app" && state.card === undefined ? APP_FLOW_HOURS : FLOW_HOURS;
+  if (!state?.at || state.mode !== "replan" || !state.stage || now.getTime() - new Date(state.at).getTime() > hours * 60 * 60_000) return undefined;
   // A planning begun as themes (earlier on 10 Dec) goes on as the list.
   const flow = upgradeFlow(state);
   if (flow !== state) await saveFlow(flow).catch(() => undefined);
@@ -41,6 +46,15 @@ export async function loadFlow(now = new Date()): Promise<Flow | undefined> {
 }
 
 export const saveFlow = (flow: Flow | null) => updateSettings({ week_review: flow } as never);
+
+/**
+ * The planning as the chat sees it. One begun in the app stays out of his chat (no card posted, Tony's replies not
+ * steered) until he opens the planning in Telegram and it gets a card there.
+ */
+export async function cardFlow(now = new Date()): Promise<Flow | undefined> {
+  const flow = await loadFlow(now);
+  return flow && !(flow.source === "app" && flow.card === undefined) ? flow : undefined;
+}
 
 async function openTasks(): Promise<Task[]> {
   const { data, error } = await requireDb().from("tasks").select().in("status", OPEN_STATUSES).limit(500);
@@ -95,6 +109,12 @@ export async function startFlow(now = new Date()): Promise<Flow> {
   const today = localDate(now);
   const week = planningWeek(today);
   const [tasks, last, chosen, facts, before, cycle] = await Promise.all([openTasks(), goalsOf(shiftDay(week, -7)), goalsOf(week), planFacts(now), loadFlow(now), currentCycle(now).catch(() => undefined)]);
+  // One begun in the app (phase 4) goes on where it is: the chat takes it up, its times and choices kept.
+  if (before && before.source === "app" && before.stage !== "done" && before.week === week) {
+    const resumed: Flow = { ...before, at: now.toISOString(), facts };
+    await saveFlow(resumed);
+    return resumed;
+  }
   const suggestions = suggestPriorities({
     unfinishedGoals: last.filter((goal) => !goal.done).map((goal) => goal.title),
     overdue: leftOver(tasks, now).tasks,
@@ -129,7 +149,7 @@ const link = (label: string, data: string) => `<tg-button type="callback_data" s
 const minutesOf = (at: Date) => Math.round(at.getTime() / MINUTE);
 
 /** Up to two free times for one task on the days left, where his routine puts that kind of work. */
-async function freeTimes(flow: Flow, task: Item, now: Date): Promise<Date[]> {
+async function freeTimes(flow: Pick<Flow, "week">, task: Item, now: Date): Promise<Date[]> {
   const [routine, tasks] = await Promise.all([getRoutine(), requireDb().from("tasks").select().in("status", OPEN_STATUSES).not("due_at", "is", null).limit(500)]);
   const busy: Interval[] = busyIntervals(((tasks.data ?? []) as Task[]).filter((other) => other.id !== task.id));
   const kind = kindOf(task.title);
@@ -402,4 +422,133 @@ export async function flowPrompt(flow: Flow): Promise<string> {
     "The week as it stands:",
     flow.facts,
   ].join("\n");
+}
+
+// ── The planning in the app (Tony 2.0, phase 4) ─────────────────────────
+
+/**
+ * The planning the app acts on: the one going on (moved past its first step, since the app shows the priorities and
+ * the list together), or a new one begun in the app, with no card in the chat.
+ */
+export async function appFlow(now = new Date()): Promise<Flow> {
+  let flow = await loadFlow(now);
+  if (!flow || flow.stage === "done") {
+    const started = await startFlow(now);
+    flow = { ...started, ...(started.card === undefined ? { source: "app" as const } : {}) };
+    await saveFlow(flow);
+  }
+  if (flow.stage === "priorities") flow = (await flowAction("next", undefined, now)).flow ?? flow;
+  return flow;
+}
+
+/** One planning step from the app, through the same code as the card's taps; the app's words for it come back. */
+export async function appPlanAction(action: string, payload: Record<string, unknown>, now = new Date()): Promise<{ toast: string; failed?: boolean }> {
+  if (action === "plan_pick") {
+    // A suggested priority, added for the week being planned (or taken off again).
+    const title = typeof payload.title === "string" ? payload.title.trim() : "";
+    if (!title) return { toast: "Which priority, sir?", failed: true };
+    const week = (await loadFlow(now))?.week ?? planningWeek(localDate(now));
+    const same = (await goalsOf(week)).find((goal) => goal.title.toLowerCase() === title.toLowerCase());
+    if (same) return (await removeWeekGoal(same.id), { toast: "Taken off, sir." });
+    const added = await addWeekGoal({ title, week });
+    return added.ok ? { toast: "✓ A priority this week" } : { toast: added.error, failed: true };
+  }
+  const open = (await loadFlow(now)) ?? undefined;
+  if (action === "plan_finish" && open?.stage === "done") return { toast: "The week is already set, sir." };
+  await appFlow(now);
+  const id = Number(payload.id);
+  let result: { toast: string; failed?: boolean };
+  switch (action) {
+    case "plan_place": {
+      const at = new Date(String(payload.at ?? ""));
+      if (Number.isNaN(at.getTime())) return { toast: "Which day and time, sir?", failed: true };
+      result = await flowAction("at", `${id}:${Math.round(at.getTime() / MINUTE)}`, now);
+      break;
+    }
+    case "plan_someday":
+      result = await flowAction("someday", String(id), now);
+      break;
+    case "plan_skip":
+      result = await flowAction("skip", String(id), now);
+      break;
+    case "plan_keep":
+      result = await flowAction("keep", undefined, now);
+      break;
+    case "plan_finish":
+      result = await flowAction("end", undefined, now);
+      break;
+    default:
+      return { toast: "", failed: true };
+  }
+  // Touched in the app: the planning keeps from now.
+  const latest = await loadFlow(now);
+  if (latest && latest.stage !== "done") await saveFlow({ ...latest, at: now.toISOString() });
+  return { toast: result.toast, ...(result.failed ? { failed: true } : {}) };
+}
+
+/** Two free times for a task of the list, the way the card's "When?" finds them. */
+export async function timesFor(id: number, now = new Date()): Promise<string[]> {
+  const { data } = await requireDb().from("tasks").select().eq("id", id).maybeSingle();
+  if (!data) return [];
+  const week = (await loadFlow(now))?.week ?? planningWeek(localDate(now));
+  return (await freeTimes({ week }, data as Item, now)).map((at) => at.toISOString());
+}
+
+/**
+ * The week's planning for the app (phase 4): its priorities and suggestions, last week's unfinished with each one's
+ * time or state, a clash, the week's load by day, and whether the week is set (by Monday 12:00, +80 Discipline).
+ */
+export async function planForApp(now = new Date()): Promise<AppWeekPlan> {
+  const today = localDate(now);
+  const flow = await loadFlow(now);
+  const week = flow?.week ?? planningWeek(today);
+  const from = parseLocalDateTime(`${week}T00:00`)!;
+  const to = parseLocalDateTime(`${shiftDay(week, 7)}T00:00`)!;
+  const [goals, tasks, last, cycle, onWeek, counted] = await Promise.all([
+    goalsOf(week),
+    openTasks(),
+    goalsOf(shiftDay(week, -7)),
+    currentCycle(now).catch(() => undefined),
+    requireDb().from("tasks").select().gte("due_at", from.toISOString()).lt("due_at", to.toISOString()).limit(500),
+    requireDb().from("xp_events").select("id", { count: "exact", head: true }).eq("key", `week:${week}`),
+  ]);
+  const left = leftOver(tasks, now);
+  const suggestions =
+    flow?.suggestions ??
+    suggestPriorities({
+      unfinishedGoals: last.filter((goal) => !goal.done).map((goal) => goal.title),
+      overdue: left.tasks,
+      chosen: goals.map((goal) => goal.title),
+      focus: cycle && cycle.status.state === "running" ? cycle.goals.filter((goal) => !goal.done).map((goal) => goal.title) : [],
+    });
+
+  // The list: the planning's own when one is going on (past its first step), else what is left over now.
+  const listed: Item[] = flow && flow.stage !== "priorities" && flow.items?.length ? await itemsOf(flow) : planningOrder(left.tasks);
+  const someday = new Set(flow?.someday ?? []);
+  const skipped = new Set(flow?.skipped ?? []);
+  const items = listed.map((task) => {
+    const planned = Boolean(flow?.planned?.[String(task.id)]);
+    const state: AppWeekPlan["items"][number]["state"] = !OPEN_STATUSES.includes(task.status) ? "done" : someday.has(task.id) ? "someday" : skipped.has(task.id) ? "skipped" : planned ? "planned" : "open";
+    return { id: task.id, title: task.title, minutes: taskMinutes(task), urgent: isUrgent(task), at: state === "planned" ? (task.due_at ?? flow?.planned?.[String(task.id)] ?? null) : null, state };
+  });
+
+  // The load: each day's planned minutes (prayers and tasks with no time aside, nothing dropped).
+  const load = new Map<string, number>();
+  for (const task of (onWeek.data ?? []) as Task[]) {
+    if (!task.due_at || task.kind === "prayer" || task.anytime || task.status === "skipped" || task.status === "dropped") continue;
+    const day = localDate(new Date(task.due_at));
+    load.set(day, (load.get(day) ?? 0) + taskMinutes(task));
+  }
+  return {
+    week,
+    goals: goals.map((goal) => ({ id: goal.id, title: goal.title, done: goal.done })),
+    suggestions,
+    items,
+    routines: flow ? (flow.routinesMoved ? 0 : (flow.routines?.length ?? 0)) : left.routines.length,
+    clash: flow?.clash ?? null,
+    load: Array.from({ length: 7 }, (_, n) => shiftDay(week, n)).map((day) => ({ day, minutes: load.get(day) ?? 0 })),
+    finished: flow?.stage === "done" || (counted.count ?? 0) > 0,
+    deadline: parseLocalDateTime(`${week}T12:00`)!.toISOString(),
+    onTelegram: flow?.card !== undefined,
+  };
 }

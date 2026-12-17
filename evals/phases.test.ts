@@ -226,6 +226,33 @@ describe("10 Dec: the week card and a clean chat, through the bot", () => {
     ({ update_id: id, callback_query: { id: String(id), from: { id: 42, is_bot: false, first_name: "B" }, chat_instance: "1", data, message: { message_id: messageId, date: 1, chat: { id: 42, type: "private" }, text: "card" } } }) as unknown as Update;
   const cardOf = () => (state.db.rows("settings")[0].week_review as { card?: number } | null)?.card;
 
+  it("'45k taxi' and '+4.5m salary' are logged at once in plain code, with another category and Undo (17 Dec)", async () => {
+    calls.length = 0;
+    const bot = await botFor();
+    vi.setSystemTime(at("2026-12-16T19:05"));
+    // No AI: an empty script would fail any turn that reached the model.
+    state.script = [];
+    await bot.handleUpdate(text(801, "45k taxi"));
+    const [taxi] = state.db.rows("expenses") as { id: number }[];
+    expect(state.db.rows("expenses")).toMatchObject([{ amount: 45000, category: "transport", note: "Taxi", spent_on: "2026-12-16" }]);
+    expect(sent()).toHaveLength(1);
+    expect(JSON.stringify(sent()[0].payload)).toContain("Logged");
+    expect(JSON.stringify(sent()[0].payload)).toContain(`m:u:e:${taxi.id}`);
+    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 801)).toBe(true);
+    const card = nextId;
+    await bot.handleUpdate(tap(802, `m:c:e:${taxi.id}`, card));
+    expect(JSON.stringify(calls.at(-1)?.payload)).toContain(`m:s:e:${taxi.id}:food`);
+    await bot.handleUpdate(tap(803, `m:s:e:${taxi.id}:food`, card));
+    expect(state.db.rows("expenses")[0]).toMatchObject({ category: "food" });
+    await bot.handleUpdate(tap(804, `m:u:e:${taxi.id}`, card));
+    expect(state.db.rows("expenses")).toHaveLength(0);
+    expect(JSON.stringify(calls.filter((call) => call.method === "editMessageText").at(-1)?.payload)).toContain("Undone");
+    calls.length = 0;
+    await bot.handleUpdate(text(805, "+4.5m salary"));
+    expect(state.db.rows("income")).toMatchObject([{ amount: 4500000, source: "salary", note: "Salary", received_on: "2026-12-16" }]);
+    expect(JSON.stringify(sent()[0].payload)).toContain("Change source");
+  });
+
   it("'replan my week': one card that taps and words move through its steps; his messages go once answered", async () => {
     calls.length = 0;
     const course = task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00", priority: 2 });
@@ -492,6 +519,79 @@ describe("Phase P: the weekly planner", () => {
 });
 
 // ── Phase Q (25 Nov): Today's Big 3. Three a day at most, his choice; an inbox task chosen lands on that day ──
+describe("Tony 2.0, phase 4: planning the week in the app", () => {
+  it("shows the same planning as the card, begins one with no card in the chat, and the chat takes it up where it is", async () => {
+    const course = task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00", priority: 2 });
+    const broll = task({ title: "Shoot this kind of b-roll", due_at: "2026-12-07T19:30" });
+    const posts = task({ title: "Write Telegram posts like Freya's Talking", due_at: "2026-12-04T20:00", priority: 1 });
+    task({ title: "Daily stretching", due_at: "2026-12-04T16:45", repeat_rule: "daily" });
+    const now = at("2026-12-10T05:20");
+    vi.setSystemTime(now);
+    const plan = await import("../src/lib/week-plan");
+
+    // Nothing begun yet: what is left over, in the card's order, with the suggestions; no planning is opened.
+    let view = await plan.planForApp(now);
+    expect(view.week).toBe("2026-12-07");
+    expect(view.items.map((item) => item.title)).toEqual(["Write Telegram posts like Freya's Talking", "Launch beginner and elementary course", "Shoot this kind of b-roll"]);
+    expect(view.items.every((item) => item.state === "open" && item.at === null)).toBe(true);
+    expect(view.items[0]).toMatchObject({ urgent: true });
+    expect(view.routines).toBe(1);
+    expect(view.suggestions[0]).toBe("Write Telegram posts like Freya's Talking");
+    expect(view).toMatchObject({ finished: false, onTelegram: false, clash: null, deadline: at("2026-12-07T12:00").toISOString() });
+    expect(view.load).toHaveLength(7);
+    expect(await plan.loadFlow(now)).toBeUndefined();
+
+    // A time set in the app (one of the two Tony finds): a planning begins, in the app only, at the list.
+    const [slot] = await plan.timesFor(Number(course.id), now);
+    expect(new Date(slot).getTime()).toBeGreaterThan(now.getTime());
+    expect(await plan.appPlanAction("plan_place", { id: course.id, at: slot }, now)).toMatchObject({ toast: expect.stringContaining("Launch beginner and elementary course") });
+    const flow = (await plan.loadFlow(now))!;
+    expect(flow).toMatchObject({ source: "app", stage: "left" });
+    expect(flow.card).toBeUndefined();
+    // His chat is left alone: no card, and Tony's replies are not steered by it.
+    expect(await plan.cardFlow(now)).toBeUndefined();
+    const { weekTalkForPrompt } = await import("../src/lib/week-review");
+    expect(await weekTalkForPrompt(now)).toBeUndefined();
+    view = await plan.planForApp(now);
+    expect(view.items.find((item) => item.id === course.id)).toMatchObject({ state: "planned", at: slot });
+    expect(view.load.find((day) => day.day === localDateOf(slot))!.minutes).toBeGreaterThan(0);
+
+    // Two at the same time: Tony objects, then keeps both.
+    await plan.appPlanAction("plan_place", { id: broll.id, at: slot }, now);
+    expect((await plan.planForApp(now)).clash).toMatchObject({ id: broll.id, with: "Launch beginner and elementary course" });
+    await plan.appPlanAction("plan_keep", {}, now);
+    expect((await plan.planForApp(now)).clash).toBeNull();
+
+    // Someday parks one; a suggestion becomes a priority with one tap (and comes off with another).
+    await plan.appPlanAction("plan_someday", { id: posts.id }, now);
+    expect((await plan.planForApp(now)).items.find((item) => item.id === posts.id)).toMatchObject({ state: "someday", at: null });
+    await plan.appPlanAction("plan_pick", { title: "Write Telegram posts like Freya's Talking" }, now);
+    expect((await plan.planForApp(now)).goals.map((goal) => goal.title)).toEqual(["Write Telegram posts like Freya's Talking"]);
+    expect(await plan.appPlanAction("plan_pick", { title: "Write Telegram posts like Freya's Talking" }, now)).toMatchObject({ toast: "Taken off, sir." });
+
+    // "Plan my week" in Telegram takes it up where it is: the list, its times kept.
+    const resumed = await plan.startFlow(at("2026-12-10T05:30"));
+    expect(resumed).toMatchObject({ stage: "left", source: "app" });
+    expect(resumed.planned?.[String(course.id)]).toBe(slot);
+
+    // Finished in the app: the week is set, and finishing again is no new step.
+    await plan.appPlanAction("plan_finish", {}, at("2026-12-10T05:31"));
+    expect((await plan.planForApp(at("2026-12-10T05:32"))).finished).toBe(true);
+    expect(await plan.appPlanAction("plan_finish", {}, at("2026-12-10T05:33"))).toMatchObject({ toast: "The week is already set, sir." });
+  });
+
+  it("an app planning left alone keeps for days; a chat one for hours", async () => {
+    const course = task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00", priority: 2 });
+    const plan = await import("../src/lib/week-plan");
+    const now = at("2026-12-10T05:20");
+    vi.setSystemTime(now);
+    const [slot] = await plan.timesFor(Number(course.id), now);
+    await plan.appPlanAction("plan_place", { id: course.id, at: slot }, now);
+    expect(await plan.loadFlow(at("2026-12-11T20:00"))).toBeDefined();
+    expect(await plan.loadFlow(at("2026-12-13T06:00"))).toBeUndefined();
+  });
+});
+
 describe("Phase Q: the Big 3", () => {
   it("three are chosen and a fourth is refused; a task from the inbox is put on that day with no time; clearing frees a place", async () => {
     vi.setSystemTime(at("2026-11-25T10:00"));

@@ -12,6 +12,7 @@ import { formatTime } from "./time";
 import { weekGoals } from "./week-goals";
 import { currentCycle } from "./cycle";
 import { gameForApp, moneyForApp } from "./game";
+import { planForApp } from "./week-plan";
 
 const clock = (value: string) => value.slice(0, 5);
 
@@ -39,7 +40,7 @@ export async function loadAppState(now = new Date()): Promise<AppState> {
   const media = await mediaForApp(shown.map((task) => task.id), now).catch((error) => (console.error("App media failed:", error), []));
   const parts = await subtasksFor(shown.map((task) => task.id));
   // Habits and plans' progress are a nicety too: without them the tasks still load.
-  const [habits, progress, goals, cycle, game, money] = await Promise.all([
+  const [habits, progress, goals, cycle, game, money, weekPlan] = await Promise.all([
     habitStats(now).catch(() => []),
     planProgress(now).catch(() => []),
     weekGoals(now).catch(() => []),
@@ -47,6 +48,8 @@ export async function loadAppState(now = new Date()): Promise<AppState> {
     // The game and his spending (Tony 2.0) are a nicety: without them the tasks still load.
     gameForApp(now).catch((error) => (console.error("App game failed:", error), null)),
     moneyForApp(now).catch(() => null),
+    // The week's planning (phase 4), shared with the Telegram card.
+    planForApp(now).catch((error) => (console.error("App week plan failed:", error), null)),
   ]);
 
   const bot = getBot();
@@ -82,6 +85,7 @@ export async function loadAppState(now = new Date()): Promise<AppState> {
     progress,
     game,
     money,
+    weekPlan,
     projects: projects.data as AppProject[],
     memory: memory.data as AppMemory[],
     messages: (messages.data as AppMessage[]).reverse(),

@@ -69,9 +69,14 @@ type Award = { key: string; day: string; category: Category; points: number; rea
 
 /** Writes one gain or loss. False when that thing has already been counted (its key is taken). */
 async function award(event: Award): Promise<boolean> {
-  const { error } = await db()
-    .from("xp_events")
-    .insert({ key: event.key, day: event.day, category: event.category, points: Math.round(event.points), reason: event.reason.slice(0, 200), task_id: event.taskId ?? null });
+  const write = (category: string) =>
+    db()
+      .from("xp_events")
+      .insert({ key: event.key, day: event.day, category, points: Math.round(event.points), reason: event.reason.slice(0, 200), task_id: event.taskId ?? null });
+  let { error } = await write(event.category);
+  // Health (17 Dec) before its database update is run: written under the old names, which that update turns into
+  // Health and which every read already counts as Health.
+  if (error && (error as { code?: string }).code === "23514" && event.category === "health") ({ error } = await write(/^(bed|up):/.test(event.key) ? "sleep" : "body"));
   if (!error) return true;
   if ((error as { code?: string }).code === "23505") return false;
   throw new Error(`award: ${error.message}`);
@@ -103,7 +108,10 @@ export async function totals(fromDay?: string, toDay?: string): Promise<Totals> 
     // No such function here (an older database, or the evals' stand-in): the rows are summed below.
   }
   if (!rpc.error && Array.isArray(rpc.data)) {
-    for (const row of rpc.data as { category: string; points: number | string }[]) if (R.isCategory(row.category)) sums[row.category] = Number(row.points);
+    for (const row of rpc.data as { category: string; points: number | string }[]) {
+      const category = R.asCategory(row.category);
+      if (category) sums[category] += Number(row.points);
+    }
     return sums;
   }
   for (let offset = 0; ; offset += 1000) {
@@ -113,7 +121,10 @@ export async function totals(fromDay?: string, toDay?: string): Promise<Totals> 
     const { data, error } = await query;
     if (error) throw new Error(`totals: ${error.message}`);
     const rows = (data ?? []) as { category: string; points: number }[];
-    for (const row of rows) if (R.isCategory(row.category)) sums[row.category] += Number(row.points);
+    for (const row of rows) {
+      const category = R.asCategory(row.category);
+      if (category) sums[category] += Number(row.points);
+    }
     if (rows.length < 1000) break;
   }
   return sums;
@@ -141,7 +152,7 @@ export async function seasonOf(state: GameState, now = new Date()): Promise<{ se
 async function eventsOf(day: string): Promise<GameEvent[]> {
   const { data, error } = await db().from("xp_events").select("key, day, category, points, reason, task_id, created_at").eq("day", day).order("created_at");
   if (error) throw new Error(`eventsOf: ${error.message}`);
-  return ((data ?? []) as GameEvent[]).map((event) => ({ ...event, day: String(event.day).slice(0, 10) }));
+  return ((data ?? []) as GameEvent[]).map((event) => ({ ...event, category: R.asCategory(event.category) ?? event.category, day: String(event.day).slice(0, 10) }));
 }
 
 // ── Tasks ───────────────────────────────────────────────────────────────
@@ -380,9 +391,9 @@ export async function tapSleep(kind: "bed" | "up", now = new Date()): Promise<st
   const late = R.lateBy(kind, minute, target);
   const points = R.sleepPoints(late);
   const clock = formatTime(now);
-  const counted = await award({ key: `${kind}:${day}`, day, category: "sleep", points, reason: kind === "bed" ? `In bed ${clock}` : `Up at ${clock}` });
+  const counted = await award({ key: `${kind}:${day}`, day, category: "health", points, reason: kind === "bed" ? `In bed ${clock}` : `Up at ${clock}` });
   if (!counted) return kind === "bed" ? "Already noted for tonight, sir." : "Already noted this morning, sir.";
-  const score = points === 0 ? `${late} min late, no points` : points > 0 ? R.pointsLabel(points, "sleep") : `${R.pointsLabel(points, "sleep")}, ${late} min late`;
+  const score = points === 0 ? `${late} min late, no points` : points > 0 ? R.pointsLabel(points, "health") : `${R.pointsLabel(points, "health")}, ${late} min late`;
   return kind === "bed" ? `In bed ${clock} · ${score}. Good night, sir.` : `Up at ${clock} · ${score}. Good morning, sir.`;
 }
 
@@ -392,7 +403,7 @@ async function sleepMiss(kind: "bed" | "up", state: GameState, now: Date): Promi
   if (day < state.start) return;
   const target = parseLocalDateTime(`${day}T${kind === "bed" ? (state.bed ?? R.BED_TARGET) : (state.up ?? R.UP_TARGET)}`)!;
   if (target.getTime() < new Date(state.started_at).getTime()) return;
-  await award({ key: `${kind}:${day}`, day, category: "sleep", points: R.POINTS.sleepNoTap, reason: kind === "bed" ? "No bedtime tap" : "No wake-up tap" });
+  await award({ key: `${kind}:${day}`, day, category: "health", points: R.POINTS.sleepNoTap, reason: kind === "bed" ? "No bedtime tap" : "No wake-up tap" });
 }
 
 // ── Money ───────────────────────────────────────────────────────────────
@@ -449,6 +460,134 @@ export async function spending(now = new Date()): Promise<{ today: number; week:
     if (row.spent_on === today) day += row.amount;
   }
   return { today: day, week, month, byCategory, recent: rows.slice(0, 5) };
+}
+
+// ── What comes in, and fixing lines (17 Dec, "I would like to track not just my expenses") ──────────
+
+export type IncomeRow = { id: number; amount: number; source: string; note: string | null; received_on: string; created_at: string };
+
+const NEEDS_MONEY_UPDATE = "income and the budget need their database update (migration 0040) first";
+const soms = (value: number) => `${Math.round(value).toLocaleString("en-US")} so'm`;
+const dayOf = (value: unknown, today: string) => (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : today);
+
+/** "+4.5m salary": money that came in, in so'm, by source (salary, groups, lessons, content, other). */
+export async function logIncome(
+  input: { amount: number | string; source: string; note?: string | null; day?: string | null },
+  now = new Date(),
+): Promise<{ ok: true; id: number; day: string; month: number } | { ok: false; error: string }> {
+  const amount = R.parseAmount(input.amount);
+  if (!amount) return { ok: false, error: "amount must be a number of so'm" };
+  const source = (R.INCOME_SOURCES as readonly string[]).includes(input.source) ? input.source : "other";
+  const today = localDate(now);
+  const day = dayOf(input.day, today);
+  if (day > today) return { ok: false, error: "that day has not come yet" };
+  const { data, error } = await db()
+    .from("income")
+    .insert({ amount, source, note: input.note?.trim().slice(0, 200) || null, received_on: day })
+    .select("id")
+    .single();
+  if (error) return { ok: false, error: /income/i.test(error.message) ? NEEDS_MONEY_UPDATE : error.message };
+  return { ok: true, id: (data as { id: number }).id, day, month: await earnedBetween(`${today.slice(0, 7)}-01`, today) };
+}
+
+async function earnedBetween(from: string, to: string): Promise<number> {
+  const { data, error } = await db().from("income").select("amount").gte("received_on", from).lte("received_on", to);
+  if (error) throw new Error(`earnedBetween: ${error.message}`);
+  return ((data ?? []) as { amount: number }[]).reduce((total, row) => total + Number(row.amount), 0);
+}
+
+type LinePatch = { amount?: unknown; category?: unknown; source?: unknown; note?: unknown; day?: unknown };
+
+/** Fixes a line he logged, spent ("expenses") or earned ("income"): its amount, category or source, words or day. */
+export async function updateLine(table: "expenses" | "income", id: number, patch: LinePatch, now = new Date()): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!Number.isFinite(id)) return { ok: false, error: "which line?" };
+  const change: Record<string, unknown> = {};
+  if (patch.amount !== undefined) {
+    const amount = R.parseAmount(patch.amount as string | number);
+    if (!amount) return { ok: false, error: "amount must be a number of so'm" };
+    change.amount = amount;
+  }
+  if (table === "expenses" && typeof patch.category === "string") change.category = (R.EXPENSE_CATEGORIES as readonly string[]).includes(patch.category) ? patch.category : "other";
+  if (table === "income" && typeof patch.source === "string") change.source = (R.INCOME_SOURCES as readonly string[]).includes(patch.source) ? patch.source : "other";
+  if (patch.note !== undefined) change.note = typeof patch.note === "string" ? patch.note.trim().slice(0, 200) || null : null;
+  if (typeof patch.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(patch.day)) {
+    if (patch.day > localDate(now)) return { ok: false, error: "that day has not come yet" };
+    change[table === "expenses" ? "spent_on" : "received_on"] = patch.day;
+  }
+  if (Object.keys(change).length === 0) return { ok: true };
+  const { error } = await db().from(table).update(change).eq("id", id);
+  if (error) return { ok: false, error: table === "income" && /income/i.test(error.message) ? NEEDS_MONEY_UPDATE : error.message };
+  return { ok: true };
+}
+
+/**
+ * Takes a line back (Undo, Delete). The day's first expense earned +5 Finance; when none is left that day, those
+ * points go too, so logging and undoing earns nothing.
+ */
+export async function deleteLine(table: "expenses" | "income", id: number): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!Number.isFinite(id)) return { ok: false, error: "which line?" };
+  const dayColumn = table === "expenses" ? "spent_on" : "received_on";
+  const found = await db().from(table).select(`id, ${dayColumn}`).eq("id", id).maybeSingle();
+  if (found.error) return { ok: false, error: table === "income" && /income/i.test(found.error.message) ? NEEDS_MONEY_UPDATE : found.error.message };
+  if (!found.data) return { ok: true };
+  const { error } = await db().from(table).delete().eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  if (table === "expenses") {
+    const day = String((found.data as Record<string, unknown>)[dayColumn]).slice(0, 10);
+    const left = await db().from("expenses").select("id", { count: "exact", head: true }).eq("spent_on", day);
+    if (!left.error && (left.count ?? 0) === 0) await db().from("xp_events").delete().eq("key", `spend:${day}`);
+  }
+  return { ok: true };
+}
+
+/** The month's budget and each category's limit (the Money page's Budget sheet). */
+export async function setBudget(input: { month?: unknown; limits?: unknown }): Promise<{ ok: true } | { ok: false; error: string }> {
+  const month = R.parseAmount(input.month as string | number);
+  if (!month) return { ok: false, error: "the month's budget must be an amount of so'm" };
+  const given = input.limits && typeof input.limits === "object" ? (input.limits as Record<string, unknown>) : {};
+  const limits = Object.fromEntries(R.EXPENSE_CATEGORIES.map((id) => [id, R.parseAmount((given[id] ?? 0) as string | number) ?? 0]));
+  try {
+    await updateSettings({ budget: { month, limits } });
+  } catch (error) {
+    return { ok: false, error: /budget/i.test(String(error)) ? NEEDS_MONEY_UPDATE : String(error) };
+  }
+  return { ok: true };
+}
+
+/** Logs a one-line money message from Telegram ("45k taxi", "+4.5m salary"; game-rules moneyLine), in plain code. */
+export async function logMoneyLine(line: R.MoneyLine, now = new Date()): Promise<{ ok: true; table: "expenses" | "income"; id: number; points?: string } | { ok: false; error: string }> {
+  const day = line.yesterday ? R.addDays(localDate(now), -1) : null;
+  if (line.earned) {
+    const logged = await logIncome({ amount: line.amount, source: line.source ?? "other", note: line.note || null, day }, now);
+    return logged.ok ? { ok: true, table: "income", id: logged.id } : logged;
+  }
+  const logged = await logExpense({ amount: line.amount, category: line.category ?? "other", note: line.note || null, day }, now);
+  return logged.ok ? { ok: true, table: "expenses", id: logged.id, ...(logged.xp ? { points: logged.xp.label } : {}) } : logged;
+}
+
+/**
+ * Tony's line for a logged one in Telegram: "✓ Logged Taxi · 45,000 so'm", and under it its category and where the
+ * month stands (left of the budget, or what came in). Undefined when the line is gone.
+ */
+export async function moneyLogged(table: "expenses" | "income", id: number, now = new Date(), points?: string): Promise<string | undefined> {
+  const { data, error } = await db().from(table).select().eq("id", id).maybeSingle();
+  if (error || !data) return undefined;
+  const row = data as { amount: number; note: string | null; category?: string; source?: string; spent_on?: string; received_on?: string };
+  const today = localDate(now);
+  const monthStart = `${today.slice(0, 7)}-01`;
+  const earned = table === "income";
+  const group = earned ? (R.INCOME_NAMES[row.source as R.IncomeSource] ?? "Other") : (R.EXPENSE_NAMES[row.category as R.ExpenseCategory] ?? "Other");
+  const day = String(row.spent_on ?? row.received_on).slice(0, 10);
+  const when = day === today ? "" : day === R.addDays(today, -1) ? " · yesterday" : ` · ${day}`;
+  let where: string;
+  if (earned) where = `${Math.round(await earnedBetween(monthStart, today)).toLocaleString("en-US")} came in this month`;
+  else {
+    const [spent, settings] = await Promise.all([spending(now), getSettings()]);
+    const budget = settings.budget?.month ?? 0;
+    const number = (value: number) => Math.round(value).toLocaleString("en-US");
+    where = !budget ? `${number(spent.month)} spent this month` : spent.month <= budget ? `${number(budget - spent.month)} left this month` : `${number(spent.month - budget)} over this month's budget`;
+  }
+  return `✓ <b>Logged</b> ${esc(row.note ?? group)} · ${earned ? "+" : ""}${soms(Number(row.amount))}${when}${points ? ` · ${esc(points)}` : ""}\n<i>${esc(group)} · ${where}</i>`;
 }
 
 async function spentBetween(from: string, to: string): Promise<number> {
@@ -511,13 +650,14 @@ export async function settleDay(state: GameState, now = new Date()): Promise<voi
   const yesterday = R.addDays(day, -1);
   if (yesterday >= state.start && (await spentBetween(yesterday, day)) === 0) await award({ key: `nospend:${day}`, day, category: "finance", points: R.POINTS.noSpend, reason: "No spending logged for 2 days" });
 
-  // Three days with nothing done in Body, Mind or Work.
+  // Three days with nothing done in Health, Mind or Work. Health's sleep taps are not something done: only its tasks count.
   const first = R.addDays(day, 1 - R.POINTS.idleDays);
   if (first >= state.start) {
     for (const category of R.IDLE_CATEGORIES) {
-      const { count, error } = await db().from("xp_events").select("id", { count: "exact", head: true }).eq("category", category).gt("points", 0).gte("day", first).lte("day", day);
+      const { data, error } = await db().from("xp_events").select("key").eq("category", category).gt("points", 0).gte("day", first).lte("day", day);
       if (error) throw new Error(`settleDay: ${error.message}`);
-      if ((count ?? 0) === 0) await award({ key: `idle:${category}:${day}`, day, category, points: R.POINTS.idle, reason: `${R.CATEGORY_NAMES[category]}: nothing done for ${R.POINTS.idleDays} days` });
+      const done = ((data ?? []) as { key: string }[]).filter((row) => !/^(bed|up):/.test(row.key)).length;
+      if (done === 0) await award({ key: `idle:${category}:${day}`, day, category, points: R.POINTS.idle, reason: `${R.CATEGORY_NAMES[category]}: nothing done for ${R.POINTS.idleDays} days` });
     }
   }
 
@@ -659,7 +799,7 @@ export async function levelView(now = new Date()): Promise<{ rich?: RichMessage;
     const { into, of } = R.progressIn(all[category], catLevel, R.CATEGORY_SCALE);
     return [cell({ type: "bold", text: R.CATEGORY_NAMES[category] }), cell(R.meter(into, of, 6)), cell(`Lv ${catLevel}`, "right"), cell(week[category] ? { type: "italic", text: R.signed(week[category]) } : undefined, "right")];
   });
-  const log = ((recent.data ?? []) as GameEvent[]).map((event) => `${R.pointsLabel(event.points, event.category)} · ${event.reason}`);
+  const log = ((recent.data ?? []) as GameEvent[]).map((event) => `${R.pointsLabel(event.points, R.asCategory(event.category) ?? event.category)} · ${event.reason}`);
   const picture = settings.app_url?.startsWith("https://") ? new URL(`/core/stage-${R.coreStage(level)}.png`, settings.app_url).href : undefined;
   const rich: RichMessage = {
     blocks: [
@@ -763,7 +903,7 @@ export async function gameForApp(now = new Date()): Promise<AppGame | null> {
       return { id: category, name: R.CATEGORY_NAMES[category], level: catLevel, into: progress.into, of: progress.of, week: week[category] };
     }),
     week: Array.from({ length: 7 }, (_, n) => R.addDays(monday, n)).map((date) => ({ day: date, points: byDay.get(date) ?? 0 })),
-    recent: ((recent.data ?? []) as { category: string; points: number; reason: string; created_at: string }[]).map((row) => ({ points: Number(row.points), category: row.category, reason: row.reason, at: row.created_at })),
+    recent: ((recent.data ?? []) as { category: string; points: number; reason: string; created_at: string }[]).map((row) => ({ points: Number(row.points), category: R.asCategory(row.category) ?? row.category, reason: row.reason, at: row.created_at })),
     earned: [...earned].map(([taskId, points]) => ({ taskId, points })),
     start: state.start,
     startedAt: state.started_at,
@@ -783,7 +923,7 @@ export async function growthFor(monday: string, now = new Date()): Promise<AppGr
     seasonOf(state, now).catch(() => null),
   ]);
   if (week.error) throw new Error(`growthFor: ${week.error.message}`);
-  const rows = (week.data ?? []) as { category: string; points: number; reason: string; created_at: string }[];
+  const rows = ((week.data ?? []) as { category: string; points: number; reason: string; created_at: string }[]).map((row) => ({ ...row, category: R.asCategory(row.category) ?? row.category }));
   const won = new Map<string, number>();
   const lost = new Map<string, number>();
   for (const row of rows) {
@@ -808,17 +948,88 @@ export async function growthFor(monday: string, now = new Date()): Promise<AppGr
 /** For the app: this month's spending, by category, with the latest. Null before migration 0038. */
 export async function moneyForApp(now = new Date()): Promise<AppMoney | null> {
   try {
-    const spent = await spending(now);
+    const today = localDate(now);
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const weekStart = R.mondayOf(today);
+    const lastEnd = R.addDays(monthStart, -1);
+    const lastStart = `${lastEnd.slice(0, 7)}-01`;
+    const recently = R.addDays(today, -60);
+    const from = [lastStart, weekStart, recently].sort()[0];
+    const [spentRows, cameRows, settings] = await Promise.all([
+      db().from("expenses").select().gte("spent_on", from).lte("spent_on", today).order("created_at", { ascending: false }),
+      // Before migration 0040 there is no income table: the page shows spending alone.
+      db().from("income").select().gte("received_on", from).lte("received_on", today).order("created_at", { ascending: false }),
+      getSettings(),
+    ]);
+    if (spentRows.error) throw new Error(spentRows.error.message);
+    const out = ((spentRows.data ?? []) as ExpenseRow[]).map((row) => ({ ...row, amount: Number(row.amount), day: String(row.spent_on).slice(0, 10) }));
+    const into = cameRows.error ? null : ((cameRows.data ?? []) as IncomeRow[]).map((row) => ({ ...row, amount: Number(row.amount), day: String(row.received_on).slice(0, 10) }));
+    const sum = (rows: { amount: number }[]) => rows.reduce((total, row) => total + row.amount, 0);
+    const between = <T extends { day: string }>(rows: T[], first: string, last = today) => rows.filter((row) => row.day >= first && row.day <= last);
+    const month = between(out, monthStart);
+    const week = between(out, weekStart);
+    const last = between(out, lastStart, lastEnd);
+    const dayOfMonth = Number(today.slice(8, 10));
+    const daily = new Map<string, number>();
+    for (const row of month) daily.set(row.day, (daily.get(row.day) ?? 0) + row.amount);
+    let run = 0;
+    const lastCumulative = last.length ? Array.from({ length: Number(lastEnd.slice(8, 10)) }, (_, n) => (run += sum(last.filter((row) => Number(row.day.slice(8, 10)) === n + 1)))) : undefined;
+    const byCategory = (rows: typeof out) => R.EXPENSE_CATEGORIES.map((id) => ({ id, name: R.EXPENSE_NAMES[id], amount: sum(rows.filter((row) => row.category === id)) }));
+    const source = (row: IncomeRow) => ((R.INCOME_SOURCES as readonly string[]).includes(row.source) ? row.source : "other");
+    const bySource = (rows: NonNullable<typeof into>) => R.INCOME_SOURCES.map((id) => ({ id, amount: sum(rows.filter((row) => source(row) === id)) }));
     return {
-      today: spent.today,
-      week: spent.week,
-      month: spent.month,
-      byCategory: R.EXPENSE_CATEGORIES.map((category) => ({ id: category, name: R.EXPENSE_NAMES[category], amount: spent.byCategory[category] ?? 0 })),
-      recent: spent.recent.map((row) => ({ id: row.id, amount: row.amount, category: row.category, note: row.note, day: row.spent_on })),
+      today: sum(out.filter((row) => row.day === today)),
+      week: sum(week),
+      month: sum(month),
+      byCategory: byCategory(month),
+      weekByCategory: byCategory(week).map(({ id, amount }) => ({ id, amount })),
+      recent: month.slice(0, 200).map((row) => ({ id: row.id, amount: row.amount, category: row.category, note: row.note, day: row.day, at: row.created_at })),
+      budget: settings.budget ?? null,
+      days: [...daily].map(([day, amount]) => ({ day, amount })).sort((a, b) => a.day.localeCompare(b.day)),
+      lastMonthToDate: last.length ? sum(last.filter((row) => Number(row.day.slice(8, 10)) <= dayOfMonth)) : null,
+      ...(lastCumulative ? { lastMonthCumulative: lastCumulative } : {}),
+      frequent: repeats(between(out, recently), (row) => row.category).slice(0, 5).map(({ note, amount, group }) => ({ note, amount, category: group })),
+      ...(into
+        ? {
+            income: {
+              month: sum(between(into, monthStart)),
+              week: sum(between(into, weekStart)),
+              bySource: bySource(between(into, monthStart)),
+              weekBySource: bySource(between(into, weekStart)),
+              recent: between(into, monthStart).slice(0, 200).map((row) => ({ id: row.id, amount: row.amount, source: source(row), note: row.note, day: row.day, at: row.created_at })),
+              frequent: repeats(between(into, recently), source).slice(0, 4).map(({ note, amount, group }) => ({ note, amount, source: group })),
+              lastMonth: sum(between(into, lastStart, lastEnd)) > 0 ? { earned: sum(between(into, lastStart, lastEnd)), spent: sum(last) } : null,
+            },
+          }
+        : {}),
     };
-  } catch {
+  } catch (error) {
+    console.error("moneyForApp:", error);
     return null;
   }
+}
+
+/**
+ * What he logs again and again (the same words at least twice in the last 60 days): its words as he last wrote them,
+ * its usual amount (the most frequent; on a tie, the latest) and its latest category or source, the most used first.
+ */
+function repeats<T extends { note: string | null; amount: number; created_at: string }>(rows: T[], groupOf: (row: T) => string): { note: string; amount: number; group: string }[] {
+  const seen = new Map<string, T[]>();
+  for (const row of rows) {
+    const key = row.note?.trim().toLowerCase();
+    if (key) seen.set(key, [...(seen.get(key) ?? []), row]);
+  }
+  return [...seen.values()]
+    .filter((list) => list.length >= 2)
+    .map((list) => {
+      const latest = [...list].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+      const counts = new Map<number, number>();
+      for (const row of list) counts.set(row.amount, (counts.get(row.amount) ?? 0) + 1);
+      const most = Math.max(...counts.values());
+      const amount = counts.get(latest.amount) === most ? latest.amount : [...counts].find(([, count]) => count === most)![0];
+      return { note: latest.note!.trim(), amount, group: groupOf(latest), count: list.length, at: latest.created_at };
+    })
+    .sort((a, b) => b.count - a.count || b.at.localeCompare(a.at));
 }
 
 /** For Tony's prompt: where the game stands, in two short lines. */

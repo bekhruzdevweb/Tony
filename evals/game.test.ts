@@ -92,9 +92,9 @@ describe("tasks", () => {
     const run = task({ title: "Workout: Upper B", due_at: "2026-12-16T18:00", duration_minutes: 60, repeat_rule: "daily" });
     const old = task({ title: "Reading", due_at: "2026-12-14T21:00", duration_minutes: 30, repeat_rule: "daily" });
     const outcome = await runAction("skip", run.id, undefined, at("2026-12-16T17:00"));
-    expect(outcome.text).toContain("−30 Body");
+    expect(outcome.text).toContain("−30 Health");
     await finishTask((await loaded(old.id)) as never, "skipped", at("2026-12-16T17:05"));
-    expect(keyed("skip:")).toMatchObject([{ category: "body", points: -30 }]);
+    expect(keyed("skip:")).toMatchObject([{ category: "health", points: -30 }]);
   });
 
   it("lets the first move by its time go free, and charges the next one and a late one", async () => {
@@ -194,15 +194,15 @@ describe("prayers", () => {
 
 describe("sleep, reminders and money", () => {
   it("scores Going to bed and I'm up against 23:30 and 07:00, once each", async () => {
-    expect(await game.tapSleep("bed", at("2026-12-16T23:20"))).toBe("In bed 23:20 · +15 Sleep. Good night, sir.");
+    expect(await game.tapSleep("bed", at("2026-12-16T23:20"))).toBe("In bed 23:20 · +15 Health. Good night, sir.");
     expect(await game.tapSleep("bed", at("2026-12-16T23:40"))).toBe("Already noted for tonight, sir.");
-    expect(await game.tapSleep("up", at("2026-12-17T07:42"))).toBe("Up at 07:42 · −10 Sleep, 42 min late. Good morning, sir.");
+    expect(await game.tapSleep("up", at("2026-12-17T07:42"))).toBe("Up at 07:42 · −10 Health, 42 min late. Good morning, sir.");
     expect(keyed("bed:2026-12-16")).toHaveLength(1);
     expect(keyed("up:2026-12-17")).toHaveLength(1);
   });
 
   it("counts a bedtime after midnight for the night before", async () => {
-    expect(await game.tapSleep("bed", at("2026-12-17T00:20"))).toBe("In bed 00:20 · −10 Sleep, 50 min late. Good night, sir.");
+    expect(await game.tapSleep("bed", at("2026-12-17T00:20"))).toBe("In bed 00:20 · −10 Health, 50 min late. Good night, sir.");
     expect(keyed("bed:2026-12-16")).toHaveLength(1);
   });
 
@@ -225,6 +225,71 @@ describe("sleep, reminders and money", () => {
     expect("xp" in second && second.xp).toBeFalsy();
     const spent = await game.spending(at("2026-12-16T15:00"));
     expect(spent).toMatchObject({ today: 105000, month: 105000, byCategory: { transport: 45000, food: 60000 } });
+  });
+});
+
+describe("Money with what comes in (17 Dec)", () => {
+  it("gives the app the month in and out: by day and source, the latest, what repeats, and last month", async () => {
+    state.db.insert("expenses", { amount: 300000, category: "food", note: "Groceries", spent_on: "2026-11-10", created_at: at("2026-11-10T18:00").toISOString() });
+    state.db.insert("expenses", { amount: 200000, category: "food", note: "Groceries", spent_on: "2026-11-20", created_at: at("2026-11-20T18:00").toISOString() });
+    state.db.insert("income", { amount: 5000000, source: "salary", note: "Salary", received_on: "2026-11-05", created_at: at("2026-11-05T10:00").toISOString() });
+    state.db.insert("expenses", { amount: 45000, category: "transport", note: "Taxi", spent_on: "2026-12-14", created_at: at("2026-12-14T09:00").toISOString() });
+    await game.logExpense({ amount: 45000, category: "transport", note: "Taxi" }, at("2026-12-16T14:10"));
+    expect(await game.logIncome({ amount: "4.5m", source: "salary", note: "Salary" }, at("2026-12-16T10:00"))).toMatchObject({ ok: true, month: 4500000 });
+    await game.logIncome({ amount: 300000, source: "lessons", note: "Lesson Aziz", day: "2026-12-15" }, at("2026-12-16T10:05"));
+    const money = (await game.moneyForApp(at("2026-12-16T15:00")))!;
+    expect(money).toMatchObject({ today: 45000, week: 90000, month: 90000, lastMonthToDate: 300000 });
+    expect(money.days).toEqual([
+      { day: "2026-12-14", amount: 45000 },
+      { day: "2026-12-16", amount: 45000 },
+    ]);
+    expect(money.lastMonthCumulative).toHaveLength(30);
+    expect([money.lastMonthCumulative?.[9], money.lastMonthCumulative?.[29]]).toEqual([300000, 500000]);
+    expect(money.frequent).toEqual([
+      { note: "Taxi", amount: 45000, category: "transport" },
+      { note: "Groceries", amount: 200000, category: "food" },
+    ]);
+    expect(money.income).toMatchObject({ month: 4800000, week: 4800000, lastMonth: { earned: 5000000, spent: 500000 } });
+    expect(money.income?.bySource.filter((source) => source.amount > 0)).toEqual([
+      { id: "salary", amount: 4500000 },
+      { id: "lessons", amount: 300000 },
+    ]);
+    expect(money.income?.recent.map((row) => row.note).sort()).toEqual(["Lesson Aziz", "Salary"]);
+  });
+
+  it("fixes and takes back a line; undoing the day's only expense takes its +5 Finance too", async () => {
+    const logged = await game.logExpense({ amount: 45000, category: "transport", note: "Taxi" }, at("2026-12-16T14:10"));
+    expect(keyed("spend:2026-12-16")).toHaveLength(1);
+    const id = (logged as { id: number }).id;
+    expect(await game.updateLine("expenses", id, { amount: "60k", category: "food", note: "Lunch" }, at("2026-12-16T14:20"))).toEqual({ ok: true });
+    expect(state.db.rows("expenses")[0]).toMatchObject({ amount: 60000, category: "food", note: "Lunch" });
+    expect(await game.updateLine("expenses", id, { day: "2026-12-18" }, at("2026-12-16T14:20"))).toEqual({ ok: false, error: "that day has not come yet" });
+    expect(await game.deleteLine("expenses", id)).toEqual({ ok: true });
+    expect(state.db.rows("expenses")).toHaveLength(0);
+    expect(keyed("spend:2026-12-16")).toHaveLength(0);
+  });
+
+  it("keeps the budget, and Telegram's line for '45k taxi' says what is left of it", async () => {
+    expect(await game.setBudget({ month: "3m", limits: { food: "1m", transport: 400000 } })).toEqual({ ok: true });
+    const line = (await import("../src/lib/game-rules")).moneyLine("45k taxi")!;
+    const logged = await game.logMoneyLine(line, at("2026-12-16T14:10"));
+    expect(logged).toMatchObject({ ok: true, table: "expenses", points: "+5 Finance" });
+    expect(await game.moneyLogged("expenses", (logged as { id: number }).id, at("2026-12-16T14:11"))).toBe("✓ <b>Logged</b> Taxi · 45,000 so'm\n<i>Transport · 2,955,000 left this month</i>");
+    expect((await game.moneyForApp(at("2026-12-16T15:00")))?.budget).toEqual({ month: 3000000, limits: { food: 1000000, transport: 400000, content: 0, family: 0, other: 0 } });
+  });
+});
+
+describe("Health (Body and Sleep as one, his correction of 17 Dec)", () => {
+  it("counts points stored under the old names as Health", async () => {
+    state.db.insert("xp_events", { key: "old:1", day: "2026-12-16", category: "body", points: 15, reason: "Stretching" });
+    state.db.insert("xp_events", { key: "old:2", day: "2026-12-16", category: "sleep", points: 15, reason: "In bed 23:10" });
+    expect((await game.totals()).health).toBe(30);
+  });
+
+  it("still charges three days with no health task, even with every sleep tap on time", async () => {
+    for (const night of ["2026-12-16", "2026-12-17", "2026-12-18"]) await game.tapSleep("bed", at(`${night}T23:00`));
+    await game.settleDay((await game.gameState())!, at("2026-12-18T23:30"));
+    expect(keyed("idle:health:2026-12-18")).toMatchObject([{ category: "health", points: (await import("../src/lib/game-rules")).POINTS.idle }]);
   });
 });
 
@@ -273,7 +338,7 @@ describe("what he sees", () => {
     expect(html).toContain("+20 Work · Upload reel");
   });
 
-  it("draws /level as a card: the core's picture, the level with its bar, a table of the seven categories", async () => {
+  it("draws /level as a card: the core's picture, the level with its bar, a table of the six categories", async () => {
     await state.db.client.from("settings").update({ app_url: "https://tony.example" }).eq("id", true);
     const reel = task({ title: "Upload reel", due_at: "2026-12-16T12:00", duration_minutes: 45, project_id: area("Content creation") });
     await toggleFromBoard(reel.id, at("2026-12-16T12:10"));
@@ -283,7 +348,7 @@ describe("what he sees", () => {
     expect(blocks[0]).toMatchObject({ type: "photo", photo: { media: "https://tony.example/core/stage-1.png" } });
     expect(blocks[1]).toMatchObject({ type: "heading", text: "Level 1" });
     expect(blocks.find((block) => block.type === "table")).toMatchObject({ cells: expect.arrayContaining([expect.anything()]) });
-    expect((blocks.find((block) => block.type === "table") as { cells: unknown[] }).cells).toHaveLength(7);
+    expect((blocks.find((block) => block.type === "table") as { cells: unknown[] }).cells).toHaveLength(6);
     expect(JSON.stringify(blocks)).toContain("Season 1 · day 1 of 84 · the first ring at Level 10");
   });
 
@@ -295,7 +360,7 @@ describe("what he sees", () => {
     expect(view?.week.map((day) => day.day)).toEqual(["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"]);
     expect(view?.week[2]).toEqual({ day: "2026-12-16", points: 20 });
     expect(view?.earned).toEqual([{ taskId: reel.id, points: 20 }]);
-    expect(view?.categories).toHaveLength(7);
+    expect(view?.categories).toHaveLength(6);
     expect(view?.categories.find((category) => category.id === "work")).toMatchObject({ name: "Work", level: 1, week: 20 });
     expect(view?.recent[0]).toMatchObject({ points: 20, category: "work", reason: "Upload reel" });
   });
@@ -314,7 +379,7 @@ describe("what he sees", () => {
     const week = await game.growthFor("2026-12-14", at("2026-12-16T13:40"));
     expect(week?.monday).toBe("2026-12-14");
     expect(week?.categories.find((category) => category.id === "work")).toEqual({ id: "work", won: 20, lost: 0 });
-    expect(week?.categories.map((category) => category.id)).toEqual(["discipline", "body", "mind", "work", "finance", "sleep", "faith"]);
+    expect(week?.categories.map((category) => category.id)).toEqual(["discipline", "health", "mind", "work", "finance", "faith"]);
     expect(week?.won).toBe(20);
     expect(week?.events.some((line) => line.reason === "Upload reel" && line.points === 20)).toBe(true);
     expect(week?.season).toMatchObject({ number: 1, day: 3, start: "2026-12-14" });

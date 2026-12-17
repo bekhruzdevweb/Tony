@@ -1,23 +1,29 @@
 /**
- * Tony 2.0's game, as plain rules (phase 1, 16 Dec): seven categories, points for what he does and loses for what
+ * Tony 2.0's game, as plain rules (phase 1, 16 Dec): six categories (Body and Sleep became Health on 17 Dec, his
+ * correction: "body and sleep can be one thing ... like health"), points for what he does and loses for what
  * he skips or ignores, one overall level from 1 to 100 and a level per category. Pure and tested; game.ts reads
  * and writes the database. These are the starting numbers: they run for a week, then get tuned.
  */
 
-export const CATEGORIES = ["discipline", "body", "mind", "work", "finance", "sleep", "faith"] as const;
+export const CATEGORIES = ["discipline", "health", "mind", "work", "finance", "faith"] as const;
 export type Category = (typeof CATEGORIES)[number];
 
 export const CATEGORY_NAMES: Record<Category, string> = {
   discipline: "Discipline",
-  body: "Body",
+  health: "Health",
   mind: "Mind",
   work: "Work",
   finance: "Finance",
-  sleep: "Sleep",
   faith: "Faith",
 };
 
 export const isCategory = (value: unknown): value is Category => typeof value === "string" && (CATEGORIES as readonly string[]).includes(value);
+
+/** The two categories Health replaced (17 Dec); their points count as Health wherever old rows are read. */
+const FORMER: Record<string, Category> = { body: "health", sleep: "health" };
+
+/** A category as stored, old names included: "sleep" is Health now. Undefined when it is none. */
+export const asCategory = (value: unknown): Category | undefined => (isCategory(value) ? value : typeof value === "string" ? FORMER[value] : undefined);
 
 /** The game's own state, kept in settings.game (migration 0038). */
 export type GameState = {
@@ -77,22 +83,21 @@ export const RING_NAMES = ["first", "second", "third"] as const;
 
 // ── What a task belongs to ──────────────────────────────────────────────
 
-/** His life areas (projects) and the category each feeds. Self-growth counts in Mind, health in Body. */
+/** His life areas (projects) and the category each feeds. Self-growth counts in Mind; fitness and sleep in Health. */
 const AREA_CATEGORY: [RegExp, Category][] = [
   [/prayer|faith|namoz/i, "faith"],
-  [/health|fitness|sport|gym|workout|body/i, "body"],
+  [/health|fitness|sport|gym|workout|body|sleep/i, "health"],
   [/ielts|personal development|self.?growth|learning|study|reading|mind/i, "mind"],
   [/content|teaching|business|work|career|clients?/i, "work"],
   [/finance|money|budget/i, "finance"],
-  [/sleep/i, "sleep"],
 ];
 
 /** Words in a title (or his tags) when the task has no area that says. */
 const WORD_CATEGORY: [RegExp, Category][] = [
-  [/\b(work ?outs?|gym|stretch\w*|running|run|walk(ing)?|push-?ups?|pull-?ups?|exercises?|training|yoga|rehab|physio\w*|doctor|dentist|vitamins?|upper [ab]\b|lower [ab]\b|cardio|steps)\b/i, "body"],
+  [/\b(work ?outs?|gym|stretch\w*|running|run|walk(ing)?|push-?ups?|pull-?ups?|exercises?|training|yoga|rehab|physio\w*|doctor|dentist|vitamins?|upper [ab]\b|lower [ab]\b|cardio|steps)\b/i, "health"],
   [/\b(pray(er|ers|ing)?|quran|namoz|mosque)\b/i, "faith"],
   [/\b(budget|expenses?|bank|pay(ment)?s?|invoices?|salary|savings?|taxes|tax)\b/i, "finance"],
-  [/\b(sleep|bed ?time)\b/i, "sleep"],
+  [/\b(sleep|bed ?time)\b/i, "health"],
   [/\b(ielts|read(ing)?|books?|study(ing)?|learn(ing)?|essays?|vocabulary|podcasts?|masterclass|lecture|grammar practice)\b|^watch\b/i, "mind"],
   [/\b(reels?|posts?|posting|stor(y|ies)|instagram|telegram|threads|content|scripts?|shoot(ing)?|film(ing)?|edit(ing)?|b-?roll|youtube|ads?|channels?|class(es)?|teach(ing)?|students?|lessons?|launch|clients?|business|website|app|speaking club|carousel|lead magnet)\b/i, "work"],
 ];
@@ -168,7 +173,7 @@ export function staleInbox<T extends { status: string; created_at: string }>(tas
 export const inboxPoints = (count: number) => (count > 0 ? Math.max(POINTS.inboxWorst, count * POINTS.inboxStale) : 0);
 
 /** The categories the three-day rule watches; the others have rules of their own every day. */
-export const IDLE_CATEGORIES: Category[] = ["body", "mind", "work"];
+export const IDLE_CATEGORIES: Category[] = ["health", "mind", "work"];
 
 /** A task added and ticked within this many minutes earns at most `QUICK_CAP`. */
 export const QUICK_MINUTES = 10;
@@ -296,7 +301,10 @@ export const totalOf = (totals: Totals) => CATEGORIES.reduce((sum, category) => 
 
 export function sumEvents(events: Pick<GameEvent, "category" | "points">[]): Totals {
   const totals = emptyTotals();
-  for (const event of events) if (isCategory(event.category)) totals[event.category] += event.points;
+  for (const event of events) {
+    const category = asCategory(event.category);
+    if (category) totals[category] += event.points;
+  }
   return totals;
 }
 
@@ -399,10 +407,103 @@ export const EXPENSE_NAMES: Record<ExpenseCategory, string> = { food: "Food", tr
 /** "45,000 so'm". */
 export const som = (amount: number) => `${Math.round(amount).toLocaleString("en-US")} so'm`;
 
+/** Words that say which category an expense is, as he writes them (English, Uzbek, Russian). */
+const SPEND_WORDS: [RegExp, ExpenseCategory][] = [
+  [/(^|[^\p{L}])(taxi|taksi|yandex|uber|bus|avtobus|metro|fuel|benzin|petrol|metan|propan|parking|train|poyezd|такси|бензин|метро|автобус|парковка)(?![\p{L}])/iu, "transport"],
+  [/(^|[^\p{L}])(lunch|dinner|breakfast|food|cafe|kafe|coffee|kofe|groceries|grocery|bozor|market|bread|non|osh|plov|restaurant|restoran|korzinka|makro|shashlik|lavash|somsa|еда|обед|ужин|завтрак|кафе|кофе|продукты|рынок)(?![\p{L}])/iu, "food"],
+  [/(^|[^\p{L}])(ads?|reklama|instagram|promo|target|canva|capcut|chatgpt|claude|mic|microphone|camera|tripod|реклама|таргет)(?![\p{L}])/iu, "content"],
+  [/(^|[^\p{L}])(family|mom|mum|mother|ona|onam|dad|father|ota|otam|brother|uka|aka|sister|opa|singil|wife|gift|sovg'a|sovga|семья|мама|папа|брат|сестра|подарок)(?![\p{L}])/iu, "family"],
+];
+
+/** The category its words point to, if any. */
+export function guessCategory(text: string): ExpenseCategory | undefined {
+  return SPEND_WORDS.find(([pattern]) => pattern.test(text))?.[1];
+}
+
+/** Where money comes from (17 Dec, "What about tracking my income"): his job, his groups, one-on-one lessons, content, anything else. */
+export const INCOME_SOURCES = ["salary", "groups", "lessons", "content", "other"] as const;
+export type IncomeSource = (typeof INCOME_SOURCES)[number];
+export const INCOME_NAMES: Record<IncomeSource, string> = { salary: "Salary", groups: "Groups", lessons: "1-on-1", content: "Content", other: "Other" };
+
+/** Words that say where money came from, as he writes them (English, Uzbek, Russian). */
+const EARN_WORDS: [RegExp, IncomeSource][] = [
+  [/(^|[^\p{L}])(salary|wage|paycheck|oylik|maosh|avans|зарплат\p{L}*|зп|аванс)(?![\p{L}])/iu, "salary"],
+  [/(^|[^\p{L}])(groups?|guruh\p{L}*|групп\p{L}*|course|kurs|курс\p{L}*)(?![\p{L}])/iu, "groups"],
+  [/(^|[^\p{L}\d])(lessons?|dars\p{L}*|урок\p{L}*|private|individual|1-on-1|one-on-one|репетитор\p{L}*)(?![\p{L}])/iu, "lessons"],
+  [/(^|[^\p{L}])(sponsor\p{L}*|homiy|спонсор\p{L}*|brand|collab|deal|reels?|instagram|youtube|telegram|reklama|реклама)(?![\p{L}])/iu, "content"],
+];
+
+/** The source its words point to, if any. */
+export function guessSource(text: string): IncomeSource | undefined {
+  return EARN_WORDS.find(([pattern]) => pattern.test(text))?.[1];
+}
+
+/**
+ * Money that came in, said plainly: a "+" in front, or his salary and its kin ("oylik 4.5m", "зарплата 4,5 млн",
+ * "bonus 500k"). "Lesson 300k" alone stays spending: he also pays for lessons of his own.
+ */
+const EARNED = /^\s*[+＋]|(^|[^\p{L}])(salary|wage|paycheck|oylik|maosh|avans|зарплат\p{L}*|зп|аванс|bonus|премия|income|kirim|daromad|доход)(?![\p{L}])/iu;
+
+/** Every amount in a line, a space inside one only before three digits ("45 000"); the biggest is the money ("1-on-1 Aziz 300k", "group 2 1.2m"). */
+const AMOUNTS = /(\d{1,3}(?:[ \u00a0]\d{3})+(?!\d)|\d+(?:[.,]\d+)*)(?:\s*(k|ming|thousand|тыс\p{L}*|mln|million|mil|млн|m))?(?:\s*(so'?m|sum|сум))?(?![\p{L}\d])/giu;
+
+/**
+ * Money as he types it in one line: "45k taxi", "taxi 45000", "lunch 60 ming yesterday", "+300k lesson Aziz". The
+ * amount, what it was (the rest, capitalised), the category and the source its words point to, the day before when
+ * he says so, and whether it sounds like money that came in; the app fills in the rest.
+ */
+export function readExpense(text: string): { amount?: number; note: string; category?: ExpenseCategory; source?: IncomeSource; yesterday?: true; earned?: true } {
+  const said = text.trim();
+  // "45k taxi yesterday", "kecha non 8000", "вчера такси 30 тыс": the day before, and the word is not part of what it was.
+  const yesterday = /(^|[^\p{L}])(yesterday|kecha|вчера)(?![\p{L}])/iu;
+  const line = said.replace(yesterday, " ").replace(/^\s*[+＋−-]/, " ").trim();
+  let best: { text: string; value: number } | undefined;
+  for (const match of line.matchAll(AMOUNTS)) {
+    const value = parseAmount(match[0]);
+    if (value !== undefined && (!best || value > best.value)) best = { text: match[0], value };
+  }
+  const rest = (best ? line.replace(best.text, " ") : line).replace(/\s+/g, " ").trim().replace(/^(on|for|from|uchun|на|за|от)\s+/i, "");
+  const note = rest ? rest[0].toUpperCase() + rest.slice(1) : "";
+  const category = guessCategory(rest);
+  const source = guessSource(rest);
+  return {
+    ...(best ? { amount: best.value } : {}),
+    note,
+    ...(category ? { category } : {}),
+    ...(source ? { source } : {}),
+    ...(yesterday.test(said) ? { yesterday: true as const } : {}),
+    ...(EARNED.test(said) ? { earned: true as const } : {}),
+  };
+}
+
+/** A message that is plainly money: what to log, spent or earned. */
+export type MoneyLine = { amount: number; note: string; earned: boolean; category?: ExpenseCategory; source?: IncomeSource; yesterday: boolean };
+
+/** Words that make a line a task, a plan or a count rather than money spent: those go to Tony as usual. */
+const NOT_MONEY = /(^|[^\p{L}])(remind|eslat\p{L}*|напомн\p{L}*|tomorrow|ertaga|завтра|next|keyingi|buy|sotib|купи\p{L}*|pay|to'la\p{L}*|оплат\p{L}*|need|kerak|надо|plan|reja|views?|followers?|subscribers?|likes?|steps?|reps?|words?|pages?|просмотр\p{L}*|подписчик\p{L}*|obunachi\p{L}*|ko'rish\p{L}*)(?![\p{L}])/iu;
+
+/**
+ * A Telegram message that is plainly money, logged in plain code without the AI (17 Dec, "it should be really easy
+ * to add expenses"): one short line, at least 1,000 so'm, and words that say what it is — a spending word ("45k
+ * taxi", "non 8000", "такси 30 тыс"), a "+" or salary word for money that came in ("+4.5m salary", "oylik 4.5m"), or
+ * "so'm". A reminder, a plan, a day ahead, a time, a question or a count ("10k steps") stays Tony's to answer.
+ */
+export function moneyLine(text: string): MoneyLine | undefined {
+  const line = text.trim();
+  if (!line || line.length > 64 || /[\n?]/.test(line) || line.split(/\s+/).length > 6) return undefined;
+  if (NOT_MONEY.test(line) || /\b\d{1,2}:\d{2}\b/.test(line)) return undefined;
+  const read = readExpense(line);
+  if (!read.amount || read.amount < 1000) return undefined;
+  const earned = read.earned === true;
+  if (!earned && read.category === undefined && !/(^|[^\p{L}])(so'?m|sum|сум)(?![\p{L}])/iu.test(line)) return undefined;
+  return { amount: read.amount, note: read.note, earned, ...(earned ? { source: read.source ?? "other" } : { category: read.category ?? "other" }), yesterday: read.yesterday === true };
+}
+
 /** An amount as he says it: "45k", "45 000", "1.2m", "1,2 mln", "300 ming", "45000". Undefined when it is not one. */
 export function parseAmount(text: string | number): number | undefined {
   if (typeof text === "number") return Number.isFinite(text) && text >= 0 ? Math.round(text) : undefined;
-  const match = /(\d[\d\s,.]*)\s*(k|ming|thousand|тыс\w*|m|mln|million|mil|млн)?\b/i.exec(text.trim());
+  // Word ends are checked by letter, not \b, so "30 тыс" and "1,2 млн" read as he means them.
+  const match = /(\d{1,3}(?:[ \u00a0]\d{3})+(?!\d)|\d+(?:[.,]\d+)*)(?:\s*(k|ming|thousand|тыс\p{L}*|mln|million|mil|млн|m))?(?![\p{L}\d])/iu.exec(text.trim());
   if (!match) return undefined;
   let digits = match[1].replace(/\s/g, "");
   const unit = (match[2] ?? "").toLowerCase();

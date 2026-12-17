@@ -1,10 +1,10 @@
 "use client";
 
 import Image from "next/image";
-import { CalendarScreen } from "./calendar";
-import { WeekGoalsCard, type GoalAction } from "./dashboard";
+import { type GoalAction } from "./dashboard";
+import { WeekTab, type PlanAction } from "./week-plan";
 import { GrowthScreen } from "./growth";
-import { MoneyScreen } from "./money";
+import { MoneyScreen, type MoneyAction } from "./money";
 import { TodayScreen } from "./today";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { AppState } from "@/lib/app-types";
@@ -76,7 +76,7 @@ const TABS: { id: Main; label: string; icon: React.ReactNode }[] = [
 ];
 const isMain = (value: string | undefined): value is Main => TABS.some((tab) => tab.id === value);
 /** Tabs on the grey ground (white cards); the rest keep their white page. */
-const GROUPED = new Set<Tab>(["today", "growth", "money"]);
+const GROUPED = new Set<Tab>(["today", "week", "growth", "money"]);
 
 // The sidebar can be hidden to give the work the whole screen; the choice is remembered.
 const SIDEBAR_EVENT = "tony-sidebar";
@@ -240,6 +240,11 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
   const projectId = tab.startsWith("project:") ? Number(tab.slice(8)) : undefined;
 
   const goal = (action: GoalAction, payload: Record<string, unknown>) => void act(action, payload);
+  /** Two free times for a task the week's planning asks about (Tony's own scheduling code). */
+  const times = useCallback(async (id: number) => {
+    const result = await act("plan_times", { id });
+    return result.ok ? (result.times ?? []) : [];
+  }, [act]);
 
   return (
     <RowActionsContext.Provider value={actions}>
@@ -317,10 +322,18 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
           onInbox={() => setTab("inbox")}
         />
       )}
-      {tab === "week" && <CalendarScreen {...screen} top={<WeekGoalsCard state={state} now={now} onGoal={goal} />} />}
+      {tab === "week" && (
+        <WeekTab
+          {...screen}
+          onGoal={goal}
+          onPlan={(action: PlanAction, payload) => void act(action, payload).then((result) => result.ok && result.reply && say(result.reply))}
+          onTimes={times}
+          onTony={() => (setTab("tony"), void tell("Let's plan my week"))}
+        />
+      )}
       {tab === "tony" && <ChatScreen state={state} onSend={tell} onVoice={voice} />}
       {tab === "growth" && <GrowthScreen state={state} now={now} onGoal={goal} />}
-      {tab === "money" && <MoneyScreen state={state} now={now} />}
+      {tab === "money" && <MoneyScreen state={state} now={now} onMoney={(action: MoneyAction, payload) => act(action, payload)} />}
       {tab === "inbox" && <InboxScreen {...screen} />}
       {tab === "search" && <SearchScreen {...screen} />}
       {tab === "filters" && <FiltersScreen {...screen} onProject={(id) => setTab(`project:${id}`)} />}

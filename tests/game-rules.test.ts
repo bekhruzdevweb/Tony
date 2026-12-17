@@ -60,11 +60,18 @@ describe("levels", () => {
     expect(levelLine(xpAt(4) + 10, 1)).toBe(`Level 4 · 10/${xpAt(5) - xpAt(4)} XP to Level 5`);
   });
 
+  it("reads Body and Sleep, the old names, as Health", () => {
+    expect(R.asCategory("sleep")).toBe("health");
+    expect(R.asCategory("body")).toBe("health");
+    expect(R.asCategory("faith")).toBe("faith");
+    expect(R.asCategory("relationships")).toBeUndefined();
+  });
+
   it("gives category levels a fifth-size curve, and they can fall", () => {
     expect(levelFor(xpAt(10) / CATEGORY_SCALE, CATEGORY_SCALE)).toBe(10);
-    const levels = categoryLevels({ ...emptyTotals(), faith: xpAt(10) / CATEGORY_SCALE, sleep: -50 });
+    const levels = categoryLevels({ ...emptyTotals(), faith: xpAt(10) / CATEGORY_SCALE, health: -50 });
     expect(levels.faith).toBe(10);
-    expect(levels.sleep).toBe(1);
+    expect(levels.health).toBe(1);
   });
 
   it("earns rings at 10, 30 and 60", () => {
@@ -79,14 +86,16 @@ describe("what a task feeds", () => {
     expect(categoryOf({ title: "Anything" }, "Business")).toBe("work");
     expect(categoryOf({ title: "Anything" }, "IELTS")).toBe("mind");
     expect(categoryOf({ title: "Anything" }, "Personal development")).toBe("mind");
-    expect(categoryOf({ title: "Anything" }, "Health")).toBe("body");
+    expect(categoryOf({ title: "Anything" }, "Health")).toBe("health");
+    expect(categoryOf({ title: "Anything" }, "Sleep")).toBe("health");
     expect(categoryOf({ title: "Fajr" }, "Prayer")).toBe("faith");
     expect(categoryOf({ title: "Asr", kind: "prayer" })).toBe("faith");
   });
 
   it("reads the title when there is no area", () => {
-    expect(categoryOf({ title: "Workout: Upper B (pull + grip)" })).toBe("body");
-    expect(categoryOf({ title: "Stretching" })).toBe("body");
+    expect(categoryOf({ title: "Workout: Upper B (pull + grip)" })).toBe("health");
+    expect(categoryOf({ title: "Stretching" })).toBe("health");
+    expect(categoryOf({ title: "Bed time by 23:00" })).toBe("health");
     expect(categoryOf({ title: "IELTS line graph study + 1 essay" })).toBe("mind");
     expect(categoryOf({ title: "Watch: How to Master Storytelling" })).toBe("mind");
     expect(categoryOf({ title: "Give ads to these channels" })).toBe("work");
@@ -183,7 +192,7 @@ describe("days and words", () => {
 describe("the night report and /level", () => {
   const events: GameEvent[] = [
     { key: "done:1:2026-12-16", day: "2026-12-16", category: "mind", points: 40, reason: "IELTS line graph study" },
-    { key: "done:2:2026-12-16", day: "2026-12-16", category: "body", points: 15, reason: "Stretching" },
+    { key: "done:2:2026-12-16", day: "2026-12-16", category: "health", points: 15, reason: "Stretching" },
     { key: "move:3:1", day: "2026-12-16", category: "discipline", points: 0, reason: "First move: Shoot b-roll" },
     { key: "plan:2026-12-17", day: "2026-12-16", category: "discipline", points: -40, reason: "Thursday not planned the night before" },
     { key: "prayer:2026-12-16:Asr", day: "2026-12-16", category: "faith", points: -15, reason: "Asr not marked" },
@@ -194,7 +203,7 @@ describe("the night report and /level", () => {
     const now = { ...before, mind: 4 };
     const report = nightReport({ day: "2026-12-16", events, xp: 500, reached: 3, levelsBefore: before, levelsNow: now });
     expect(report.title).toBe("Wed 16 Dec · −0 XP".replace("−0", "0"));
-    expect(report.lines[1]).toBe("Discipline −40 · Body +15 · Mind +40 · Faith −15");
+    expect(report.lines[1]).toBe("Discipline −40 · Health +15 · Mind +40 · Faith −15");
     expect(report.lines[2]).toBe("Mind 3 → 4");
     expect(report.losses).toEqual(["−40 Discipline · Thursday not planned the night before", "−15 Faith · Asr not marked"]);
   });
@@ -231,3 +240,31 @@ describe("the inbox rule (17 Dec)", () => {
     expect(R.inboxPoints(30)).toBe(-25);
   });
 });
+
+describe("money in one line (17 Dec)", () => {
+  it("reads spending and income the way he types them", () => {
+    expect(R.readExpense("45k taxi")).toEqual({ amount: 45000, note: "Taxi", category: "transport" });
+    expect(R.readExpense("lunch 60 ming yesterday")).toMatchObject({ amount: 60000, note: "Lunch", category: "food", yesterday: true });
+    expect(R.readExpense("+300k lesson Aziz")).toMatchObject({ amount: 300000, note: "Lesson Aziz", source: "lessons", earned: true });
+    expect(R.readExpense("зарплата 4,5 млн")).toMatchObject({ amount: 4500000, source: "salary", earned: true });
+    expect(R.readExpense("1,2 млн мама")).toMatchObject({ amount: 1200000, note: "Мама", category: "family" });
+    expect(R.readExpense("Groceries 95 000 so'm")).toMatchObject({ amount: 95000, note: "Groceries", category: "food" });
+  });
+
+  it("takes the biggest number as the money, and never runs two numbers together", () => {
+    expect(R.readExpense("group 2 1.2m")).toMatchObject({ amount: 1200000, note: "Group 2", source: "groups" });
+    expect(R.readExpense("1-on-1 Aziz 300k")).toMatchObject({ amount: 300000, note: "1-on-1 Aziz", source: "lessons" });
+    expect(R.parseAmount("2 1.2m")).toBe(2);
+    expect(R.parseAmount("1 200 000")).toBe(1200000);
+  });
+
+  it("logs plain money from Telegram, and leaves tasks, plans and counts to Tony", () => {
+    expect(R.moneyLine("45k taxi")).toEqual({ amount: 45000, note: "Taxi", earned: false, category: "transport", yesterday: false });
+    expect(R.moneyLine("+4.5m salary")).toMatchObject({ amount: 4500000, earned: true, source: "salary" });
+    expect(R.moneyLine("+300k lesson Aziz")).toMatchObject({ earned: true, source: "lessons", note: "Lesson Aziz" });
+    expect(R.moneyLine("kecha non 8000")).toMatchObject({ amount: 8000, category: "food", yesterday: true });
+    expect(R.moneyLine("120 000 so'm")).toMatchObject({ amount: 120000, category: "other" });
+    for (const not of ["10k steps", "50k views on instagram", "pay 300k for ads tomorrow", "remind me taxi 45k", "45k", "taxi at 18:00 45k", "how much is 45k taxi?", "lesson 150k", "2 hours IELTS", "taxi 500"]) expect(R.moneyLine(not)).toBeUndefined();
+  });
+});
+
