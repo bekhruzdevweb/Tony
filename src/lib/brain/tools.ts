@@ -27,6 +27,7 @@ import { addCycleGoal, removeCycleGoal, setCycleGoalDone, startCycle } from "../
 import { weekNamed } from "../week-rules";
 import { flowAction, startFlow } from "../week-plan";
 import { clearBig3, setBig3 } from "../big3";
+import { prayerNamed } from "../prayer-rules";
 import { addSubtasks, allDone, findSubtask, progress, removeSubtask, setSubtaskDone, subtasksFor } from "../subtasks";
 import { normalTag, normalTags, prefixTag, tagsFor } from "../tags";
 import { namesDay } from "./checks";
@@ -195,6 +196,13 @@ export const TOOLS: ToolDefinition[] = [
     "His Big 3: the three tasks he chooses for a day (\"my big 3 today are …\", \"tomorrow's three: …\", \"make X one of today's three\"). set: one call per task (task_id of an existing task; add it first if it is new), day today or tomorrow. clear: he takes one out. Three a day at most. Only what he chooses: suggest in words, never pick for him.",
     { action: { type: "string", enum: ["set", "clear"] }, task_id: { type: "integer" }, day: { type: "string", enum: ["today", "tomorrow"] }, reply },
     ["action", "task_id"],
+  ),
+  // His prayers (17 Dec): "I prayed Dhuhr" marks it the way its button does, for the same points.
+  tool(
+    "prayer",
+    "He says he prayed one of the five prayers (\"I prayed Dhuhr\", \"peshinni o'qidim\", \"помолился зухр\"): mark it done, exactly as the prayer's button does (Tony's code counts the points). name: Fajr, Dhuhr, Asr, Maghrib or Isha (Bomdod is Fajr, Peshin is Dhuhr, Shom is Maghrib, Xufton is Isha). day: yesterday only for last night's prayer said after midnight. One call per prayer he names.",
+    { name: { type: "string", enum: ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"] }, day: { type: "string", enum: ["today", "yesterday"] }, reply },
+    ["name"],
   ),
   // The weekly planner (Phase P): the three to five outcomes he chooses for a week.
   tool(
@@ -1068,6 +1076,23 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       if (found.length === 0) return fail(`nothing saved matches "${text}"`);
       // A list to choose from, never sent as it is: send the one he means with library send.
       return { ok: true, items: found.map((item) => `media:${item.id} ${mediaLabel(item)}`), note: "send the one he asked for with library send (usually one)" };
+    }
+
+    case "prayer": {
+      const name = prayerNamed(String(args.name ?? ""));
+      if (!name) return fail("name must be Fajr, Dhuhr, Asr, Maghrib or Isha");
+      // After midnight (before 05:00) his "today" is still the day before: last night's Isha is yesterday's.
+      const day = args.day === "yesterday" ? localDate(addMinutes(now, -24 * 60)) : isNight(now) && name === "Isha" ? localDate(addMinutes(now, -24 * 60)) : localDate(now);
+      const { start, end } = dayBounds(parseLocalDateTime(`${day}T12:00`)!);
+      const found = await db.from("tasks").select().eq("kind", "prayer").eq("title", name).gte("due_at", start.toISOString()).lt("due_at", end.toISOString()).limit(1);
+      check("prayer", found.error);
+      const task = ((found.data ?? []) as Task[])[0];
+      if (!task) return fail(`no ${name} on his list for ${day}: prayer times are off or not fetched yet (/prayer)`);
+      if (task.status === "done") return { ok: true, prayer: name, note: "it was already marked" };
+      if (!OPEN_STATUSES.includes(task.status)) return fail(`${name} was taken off the list for ${day}`);
+      if (new Date(task.due_at!).getTime() > now.getTime() + 5 * 60_000) return fail(`${name} is at ${formatDue(new Date(task.due_at!), now)}: its time has not come yet`);
+      const { xp } = await finishTask(task, "done", now);
+      return { ok: true, prayer: name, marked: true, ...(xp ? { points: xp.label } : { note: "marked after its time had passed: it earns nothing now" }) };
     }
 
     case "big3": {

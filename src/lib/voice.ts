@@ -2,6 +2,7 @@ import "server-only";
 import type { Bot } from "grammy";
 import { env } from "./env";
 import { allowedLanguage, bestTranscript, type Transcript } from "./brain/reliability";
+import { VOICE_VOCABULARY, vocabularyEcho } from "./prayer-rules";
 
 /** Telegram lets a bot download files up to 20 MB; a voice note is far smaller. */
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -38,6 +39,8 @@ async function transcribeOnce(bytes: ArrayBuffer, name: string, type: string, la
   form.append("model", env.sttModel);
   form.append("response_format", "verbose_json");
   form.append("temperature", "0");
+  // The prayers' names and Tony's words, so "Dhuhr" is not heard as "Mai" (17 Dec).
+  form.append("prompt", VOICE_VOCABULARY);
   if (language) form.append("language", language);
 
   let response: Response;
@@ -57,7 +60,9 @@ async function transcribeOnce(bytes: ArrayBuffer, name: string, type: string, la
   }
   const body = (await response.json()) as { text?: string; language?: string; segments?: { avg_logprob?: number }[] };
   const scores = (body.segments ?? []).map((segment) => segment.avg_logprob).filter((score): score is number => typeof score === "number");
-  return { text: (body.text ?? "").trim(), language: body.language ?? language, logprob: scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : -1 };
+  const text = (body.text ?? "").trim();
+  // Only the prompt's own words read back (silence): nothing was said.
+  return { text: vocabularyEcho(text) ? "" : text, language: body.language ?? language, logprob: scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : -1 };
 }
 
 /**

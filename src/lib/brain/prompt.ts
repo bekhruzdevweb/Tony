@@ -370,7 +370,7 @@ export function buildSystemPrompt(input: {
       ? `Last thing he shared (${formatDue(input.shared.at, now)}):\n${input.shared.text}\n\n`
       : "",
     waiting: input.waiting ? `Open question: ${input.waiting}\n\n` : "",
-    prayers: input.prayers ? `Prayer times today (his location, official times; reminders are automatic, not tasks to manage): ${input.prayers}\n\n` : "",
+    prayers: input.prayers ? `Prayer times today (his location, official times; reminders are automatic, not tasks to manage; when he says he prayed one, mark it with prayer): ${input.prayers}\n\n` : "",
     habits: input.habits ? `Habits (from his log; quote only these numbers, never estimate one):\n${input.habits}\n\n` : "",
     rules: input.rules ? `His rules (when his message fits one, act on it: empathy first, rule_fire sends its item, then a helpful offer):\n${input.rules}\n\n` : "",
     cycle: input.cycle ? `${input.cycle}\n(Name his 12-week goals when he plans or asks what matters; the weekly outcomes and the Big 3 should serve them.)\n\n` : "",

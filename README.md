@@ -63,8 +63,9 @@ names what happened, with the reason that shows in his log. The rules and number
 - **Earned as it happens:** a task done (10 for 15 minutes up to 60 for two hours; urgent ×1.5, important ×1.2;
   streaks ×1.1/×1.25/×1.5; half on a later day; 5 at most when added and ticked within 10 minutes; after 300 in a
   category in a day, a quarter); the main priority +25; tomorrow's Big 3 chosen by 23:00 +20; the week planned by
-  Monday 12:00 +80; each prayer marked before the next one +10, all five +20; Going to bed / I'm up on time +15;
-  the day's first expense +5.
+  Monday 12:00 +80; each prayer marked before the next one +10, all five +20 (by its button, or in his words since
+  17 Dec: "I prayed Dhuhr", "peshinni o'qidim"); Going to bed / I'm up on time +15; the day's first expense +5; the
+  savings goal kept by the month's last night +50 Finance.
 - **Lost:** a skip costs what the task would have earned; a move after its time or a second move −5; a reminder
   unanswered for two hours −5; a prayer not marked by the next one −15; a late sleep tap −10 for each half hour
   (no tap −10).
