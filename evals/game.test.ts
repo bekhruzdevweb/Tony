@@ -119,18 +119,18 @@ describe("23:00", () => {
     await game.settleDay((await game.gameState())!, at("2026-12-16T23:00"));
     expect(keyed("miss:")).toMatchObject([{ key: `miss:${missed.id}:2026-12-16`, category: "work", points: -15 }]);
     expect(keyed("late:")).toMatchObject([{ category: "discipline", points: -10 }]);
-    expect(keyed("plan:")).toMatchObject([{ key: "plan:2026-12-17", points: -40, reason: "Thursday not planned the night before" }]);
+    expect(keyed("plan:")).toMatchObject([{ key: "plan:2026-12-17", points: -20, reason: "Thursday not planned the night before" }]);
     // Run again: nothing counts twice.
     await game.settleDay((await game.gameState())!, at("2026-12-16T23:00"));
     expect(keyed("miss:")).toHaveLength(1);
     const view = await game.nightReportView((await game.gameState())!, at("2026-12-16T23:00"));
-    expect(view.html).toContain("<b>Wed 16 Dec · −65 XP</b>");
-    expect(view.html).toContain("−40 Discipline · Thursday not planned the night before");
+    expect(view.html).toContain("<b>Wed 16 Dec · −45 XP</b>");
+    expect(view.html).toContain("−20 Discipline · Thursday not planned the night before");
     expect(view.html).toContain("−15 Work · Missed: Give ads to these channels");
     expect(view.keyboard?.inline_keyboard[0][0]).toMatchObject({ text: "Going to bed", callback_data: "gm:bed" });
     // The rich form: a heading, the level's bar, a table of what moved, the losses open, the button last.
     const blocks = view.rich.blocks ?? [];
-    expect(blocks[0]).toMatchObject({ type: "heading", text: "Wed 16 Dec · −65 XP" });
+    expect(blocks[0]).toMatchObject({ type: "heading", text: "Wed 16 Dec · −45 XP" });
     expect(blocks.find((block) => block.type === "details")).toMatchObject({ summary: "Lost · 3", is_open: true });
     expect(blocks.at(-1)).toMatchObject({ type: "buttons", buttons: [{ text: "Going to bed", callback_data: "gm:bed" }] });
     // After Going to bed, the button is gone.
@@ -225,6 +225,18 @@ describe("sleep, reminders and money", () => {
     expect("xp" in second && second.xp).toBeFalsy();
     const spent = await game.spending(at("2026-12-16T15:00"));
     expect(spent).toMatchObject({ today: 105000, month: 105000, byCategory: { transport: 45000, food: 60000 } });
+  });
+});
+
+describe("the nightly planning (17 Dec)", () => {
+  it("pays more for each night in a row, and tells the app the streak and whether tomorrow is planned", async () => {
+    for (const night of ["2026-12-13", "2026-12-14", "2026-12-15", "2026-12-16"]) state.db.insert("xp_events", { key: `plan:${night}`, day: night, category: "discipline", points: 20, reason: "planned" });
+    expect(await game.plannedNights("2026-12-17")).toBe(4);
+    expect(await game.plannedNights("2026-12-12")).toBe(0);
+    for (const title of ["IELTS essay", "Landing page", "B-roll"]) task({ title, due_at: "2026-12-17T10:00", duration_minutes: 30, big3_on: "2026-12-17" });
+    expect(await game.onBig3("2026-12-17", at("2026-12-16T21:10"))).toMatchObject({ points: 22, label: "+22 Discipline" });
+    const app = (await game.gameForApp(at("2026-12-16T21:20")))!;
+    expect(app).toMatchObject({ planAt: "21:00", planStreak: 5, tomorrowPlanned: true });
   });
 });
 

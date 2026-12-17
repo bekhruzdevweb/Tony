@@ -1,12 +1,12 @@
 "use client";
 
-import Image from "next/image";
 import { useEffect, useState, type ReactNode } from "react";
 import type { AppGame, AppGrowth, AppState } from "@/lib/app-types";
 import { CATEGORIES, CATEGORY_NAMES, POINTS, addDays, mondayOf, signed, type Category } from "@/lib/game-rules";
 import { localDate } from "@/lib/time";
 import { CycleCard, type GoalAction } from "./dashboard";
 import { Bar, CARD, CoreSheet, colorOf, nameOf } from "./game-ui";
+import { CoreOrb } from "./core-orb";
 import { tonyFetch } from "./telegram";
 
 const TZ = "Asia/Tashkent";
@@ -95,7 +95,7 @@ export function GrowthScreen({ state, now, onGoal }: { state: AppState; now: Dat
           </div>
           {game && (
             <button type="button" onClick={() => setCore(true)} aria-label={`My core: level ${game.level}`} className="grid size-14 shrink-0 place-items-center rounded-full bg-background">
-              <Image src={`/core/stage-${game.stage}.png`} alt="" width={52} height={52} className={`size-[52px] ${game.today < 0 ? "core-dim" : ""}`} />
+              <CoreOrb stage={game.stage} rings={game.rings} dim={game.today < 0} size={52} />
             </button>
           )}
         </header>

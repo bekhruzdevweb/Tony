@@ -117,7 +117,9 @@ export function categoryOf(task: { title: string; kind?: string | null; tags?: s
 export const POINTS = {
   /** Tomorrow planned (its Big 3 chosen, `planMin` of them) by 23:00 the night before, or not. */
   plan: 20,
-  noPlan: -40,
+  // 17 Dec, his word: missing the nightly planning is "a downgrade", not a very big one (was −40). Planning night
+  // after night pays more, by the streak's bonus (planStreak in game.ts).
+  noPlan: -20,
   planMin: 3,
   /** A clean day: every task due that day done, with at least `cleanMin` of them. */
   clean: 30,

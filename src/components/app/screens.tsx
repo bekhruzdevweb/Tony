@@ -5,6 +5,7 @@ import type { AppDayState, AppHabit, AppState } from "@/lib/app-types";
 import type { Task } from "@/lib/tasks";
 import { formatLongDate, formatTime, localDate } from "@/lib/time";
 import { AddTaskRow, Empty, Icon, Section, TaskRow, isOpen } from "./ui";
+import { ChatCardView, Markdown, QuickAsks, VoiceWave } from "./chat-cards";
 
 export type ScreenProps = {
   state: AppState;
@@ -305,7 +306,10 @@ export function HabitsScreen({ state, onCheck }: { state: AppState; onCheck: (ta
   );
 }
 
-/** The same conversation as Telegram, with a mic. */
+/**
+ * Tony in the app (phase 5, 17 Dec): the same conversation as Telegram, with a mic, Tony's words drawn (bold, lists),
+ * the cards Telegram cannot show (tomorrow's Big 3, the week's priorities and plan), and the plans one tap away.
+ */
 export function ChatScreen(props: { state: AppState; onSend: (text: string) => Promise<void>; onVoice: (audio: Blob) => Promise<void> }) {
   const { state, onSend, onVoice } = props;
   const [draft, setDraft] = useState("");
@@ -358,7 +362,7 @@ export function ChatScreen(props: { state: AppState; onSend: (text: string) => P
     <>
       <div className="flex-1 overflow-y-auto pb-4">
         <div className={PAGE}>
-        <Title sub="The same conversation as Telegram">Chat</Title>
+        <Title sub="Plan, ask and log. Telegram shows the same chat.">Tony</Title>
         {count === 0 && pending === null && <Empty art="chat">Say something, sir. I am listening.</Empty>}
         <ol className="mt-4 space-y-2">
           {state.messages.map((message, index) => {
@@ -369,11 +373,15 @@ export function ChatScreen(props: { state: AppState; onSend: (text: string) => P
               <li key={message.id}>
                 {newDay && <p className="my-3 text-center text-caption text-secondary">{formatLongDate(new Date(message.created_at))}</p>}
                 <div className={`flex ${mine ? "justify-end" : "justify-start"}`}>
-                  <div className={`max-w-[82%] rounded-[18px] px-3.5 py-2 ${mine ? "rounded-br-md bg-primary text-white" : "rounded-bl-md bg-surface"}`}>
-                    <p className="text-body leading-snug break-words whitespace-pre-wrap">{message.text}</p>
+                  <div className={`max-w-[85%] rounded-[20px] px-3.5 py-2 ${mine ? "rounded-br-md bg-primary text-white" : "rounded-bl-md bg-surface"}`}>
+                    {mine && message.voice && <VoiceWave seconds={message.voice.seconds} />}
+                    {mine ? <p className="text-body leading-snug break-words whitespace-pre-wrap">{message.text}</p> : <div className="text-body leading-snug break-words">
+                      <Markdown text={message.text} />
+                    </div>}
                     <p className={`mt-0.5 text-right text-[11px] ${mine ? "text-white/70" : "text-secondary"}`}>{formatTime(new Date(message.created_at))}</p>
                   </div>
                 </div>
+                {!mine && message.card && <ChatCardView card={message.card} />}
               </li>
             );
           })}
@@ -401,6 +409,9 @@ export function ChatScreen(props: { state: AppState; onSend: (text: string) => P
           void send();
         }}
       >
+        <div className={PAGE}>
+          <QuickAsks disabled={pending !== null || recording} onAsk={(ask) => (setPending(ask), void onSend(ask).finally(() => setPending(null)))} />
+        </div>
         <div className={`${PAGE} flex items-center gap-2`}>
         <button
           type="button"

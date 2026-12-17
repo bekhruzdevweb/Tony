@@ -331,7 +331,25 @@ async function big3Count(day: string): Promise<number> {
   return count ?? 0;
 }
 
-/** Tomorrow's Big 3 complete before 23:00: tomorrow is planned, +20 Discipline at once. Never throws. */
+/**
+ * The nights in a row he planned the next day, before `day` (17 Dec: "if I keep it consistent, my discipline should
+ * improve"): plan:<d> earned for d = day − 1, day − 2, … until a night that was not.
+ */
+export async function plannedNights(day: string): Promise<number> {
+  const { data, error } = await db().from("xp_events").select("key").like("key", "plan:%").gt("points", 0).gte("day", R.addDays(day, -60));
+  if (error) throw new Error(`plannedNights: ${error.message}`);
+  const planned = new Set(((data ?? []) as { key: string }[]).map((row) => row.key.slice(5)));
+  let nights = 0;
+  while (planned.has(R.addDays(day, -(nights + 1)))) nights += 1;
+  return nights;
+}
+
+/** What planning `day` the night before pays: +20 Discipline, more with each night in a row (the streak's bonus). */
+async function planPoints(day: string): Promise<number> {
+  return Math.round(R.POINTS.plan * R.streakFactor((await plannedNights(day)) + 1));
+}
+
+/** Tomorrow's Big 3 complete before 23:00: tomorrow is planned, +20 Discipline at once (more on a streak). Never throws. */
 export async function onBig3(day: string, now = new Date()): Promise<Xp | undefined> {
   try {
     const state = await gameState();
@@ -339,8 +357,9 @@ export async function onBig3(day: string, now = new Date()): Promise<Xp | undefi
     const today = localDate(now);
     if (day !== R.addDays(today, 1) || minuteOfDay(now) >= 23 * 60 || today < state.start) return undefined;
     if ((await big3Count(day)) < R.POINTS.planMin) return undefined;
-    const counted = await award({ key: `plan:${day}`, day: today, category: "discipline", points: R.POINTS.plan, reason: `${R.weekdayName(day)} planned the night before` });
-    return counted ? { points: R.POINTS.plan, category: "discipline", label: R.pointsLabel(R.POINTS.plan, "discipline") } : undefined;
+    const points = await planPoints(day);
+    const counted = await award({ key: `plan:${day}`, day: today, category: "discipline", points, reason: `${R.weekdayName(day)} planned the night before` });
+    return counted ? { points, category: "discipline", label: R.pointsLabel(points, "discipline") } : undefined;
   } catch (error) {
     console.error("Game: could not count tomorrow's plan:", error);
     return undefined;
@@ -641,7 +660,7 @@ export async function settleDay(state: GameState, now = new Date()): Promise<voi
     const planned = (await big3Count(tomorrow)) >= R.POINTS.planMin;
     await award(
       planned
-        ? { key: `plan:${tomorrow}`, day, category: "discipline", points: R.POINTS.plan, reason: `${R.weekdayName(tomorrow)} planned the night before` }
+        ? { key: `plan:${tomorrow}`, day, category: "discipline", points: await planPoints(tomorrow), reason: `${R.weekdayName(tomorrow)} planned the night before` }
         : { key: `plan:${tomorrow}`, day, category: "discipline", points: R.POINTS.noPlan, reason: `${R.weekdayName(tomorrow)} not planned the night before` },
     );
   }
@@ -863,13 +882,18 @@ export async function gameForApp(now = new Date()): Promise<AppGame | null> {
   const day = localDate(now);
   const monday = R.mondayOf(day);
   const yesterday = R.addDays(day, -1);
-  const [all, week, recent, days, season, ticked] = await Promise.all([
+  const tomorrow = R.addDays(day, 1);
+  const [all, week, recent, days, season, ticked, nights, chosen, settings] = await Promise.all([
     totals(),
     totals(monday, day),
     db().from("xp_events").select("category, points, reason, created_at").neq("points", 0).order("created_at", { ascending: false }).limit(20),
     db().from("xp_events").select("day, points").gte("day", yesterday < monday ? yesterday : monday).lte("day", R.addDays(monday, 6)),
     seasonOf(state, now).catch(() => ({ season: 1, day: 1 })),
     db().from("xp_events").select("task_id, points, key").eq("day", day).not("task_id", "is", null),
+    // Nights in a row, tonight's planning counted once it is in.
+    Promise.all([plannedNights(tomorrow), plannedNights(R.addDays(tomorrow, 1))]).then(([before, after]) => Math.max(before, after)).catch(() => 0),
+    big3Count(tomorrow).catch(() => 0),
+    getSettings().catch(() => null),
   ]);
   const earned = new Map<number, number>();
   for (const row of (ticked.data ?? []) as { task_id: number; points: number; key: string }[]) {
@@ -885,6 +909,10 @@ export async function gameForApp(now = new Date()): Promise<AppGame | null> {
   const level = R.overallLevel(xp, state.level);
   const { into, of, below } = R.progressIn(xp, level);
   return {
+    // The nightly "Plan tomorrow" (17 Dec): at the evening brief's time, its streak, and whether it is done.
+    planAt: settings?.brief_evening?.slice(0, 5) || "21:00",
+    planStreak: nights,
+    tomorrowPlanned: chosen >= R.POINTS.planMin,
     level,
     xp,
     into,

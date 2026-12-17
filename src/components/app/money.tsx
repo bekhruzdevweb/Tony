@@ -77,6 +77,15 @@ const GLYPHS: Record<string, ReactNode> = {
   compare: <path d="M4 7h13M14 4l3 3-3 3M20 17H7M10 14l-3 3 3 3" />,
   peak: <path d="M4 20V14M9.3 20V6M14.6 20v-9M20 20v-4" />,
   gap: <circle cx="12" cy="12" r="7.5" strokeDasharray="3 3" />,
+  wifi: <path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.8 16a5 5 0 0 1 6.4 0M12 19.5h.01" />,
+  phone: <path d="M7.5 2.5h9a1 1 0 0 1 1 1v17a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-17a1 1 0 0 1 1-1zM11 18.5h2" />,
+  target: (
+    <>
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="4" />
+      <circle cx="12" cy="12" r="0.8" />
+    </>
+  ),
 };
 
 function Glyph({ name, size = 20, width = 1.9 }: { name: string; size?: number; width?: number }) {
@@ -96,6 +105,9 @@ function glyphFor(note: string | null, group: string, earned: boolean): string {
     if (/fuel|benzin|petrol|metan|propan|бензин/.test(words)) return "fuel";
     if (/grocer|market|bozor|korzinka|makro|продукт/.test(words)) return "groceries";
     if (/coffee|kofe|кофе/.test(words)) return "coffee";
+    if (/internet|wifi|интернет/.test(words)) return "wifi";
+    if (/phone|telefon|mobile|телефон/.test(words)) return "phone";
+    if (/rent|ijara|аренд/.test(words)) return "family";
     if (/lunch|dinner|breakfast|cafe|kafe|osh|plov|обед|ужин/.test(words)) return "food";
     return group in SPEND_COLOR ? group : "other";
   }
@@ -219,8 +231,10 @@ export function MoneyScreen({ state, now, onMoney }: { state: AppState; now: Dat
               <div className="-mt-2">
                 <WalletCard money={money} period={period} month={month} stage={state.game?.stage ?? 1} />
               </div>
+              <ComingUp money={money} today={today} onConfirm={(due) => void log(due.earned, { amount: due.amount, group: due.group, note: due.note, day: today })} />
               <QuickLog money={money} onLog={(repeat) => void log(repeat.earned, { amount: repeat.amount, group: repeat.group, note: repeat.note, day: today })} onMore={() => setSheet({ earned: false })} />
               <Pace money={money} period={period} today={today} daysInMonth={daysInMonth} daysLeft={daysLeft} month={month} onBudget={() => setBudgeting(true)} />
+              <Goal money={money} today={today} daysInMonth={daysInMonth} />
               <Breakdown money={money} period={period} daysInMonth={daysInMonth} />
               <Highlights money={money} today={today} daysInMonth={daysInMonth} month={month} />
               <Activity money={money} today={today} onOpen={(entry) => setSheet({ entry })} />
@@ -325,11 +339,19 @@ function WalletCard({ money, period, month, stage }: { money: AppMoney; period: 
     { left: "4%", top: "46%" },
   ];
   return (
-    <div>
+    <div className="mx-auto w-full max-w-[440px]">
       <section aria-label={period === "month" ? `${month}'s card` : "This week's card"} className="relative aspect-[1.586] overflow-hidden rounded-[28px] bg-white shadow-[0_22px_44px_-16px_rgb(17_24_39/0.28),0_2px_8px_rgb(17_24_39/0.06)]">
         <div className="absolute inset-0" aria-hidden>
-          {spending.slice(0, 4).map((entry, index) => (
-            <span key={entry.id} className="absolute aspect-square rounded-full blur-[38px]" style={{ ...spots[index], width: `${56 + 46 * (entry.amount / Math.max(1, total))}%`, background: colorOf(entry.id), opacity: 0.5 }} />
+          {(spending.length
+            ? spending.slice(0, 4).map((entry) => ({ key: entry.id, color: colorOf(entry.id), share: entry.amount / Math.max(1, total) }))
+            : // Nothing spent yet: his colours, not a blank card (17 Dec).
+              [
+                { key: "blue", color: "var(--primary)", share: 0.45 },
+                { key: "mint", color: "#5fd3a0", share: 0.3 },
+                { key: "violet", color: "#a78bfa", share: 0.25 },
+              ]
+          ).map((blob, index) => (
+            <span key={blob.key} className="absolute aspect-square rounded-full blur-[38px]" style={{ ...spots[index], width: `${56 + 46 * blob.share}%`, background: blob.color, opacity: spending.length ? 0.5 : 0.38 }} />
           ))}
           <span className="absolute inset-0" style={{ background: "linear-gradient(140deg, rgb(255 255 255 / 0.8) 0%, rgb(255 255 255 / 0.42) 52%, rgb(255 255 255 / 0.66) 100%)" }} />
           <span className="absolute inset-0 rounded-[28px] ring-1 ring-white/80 ring-inset" />
@@ -383,6 +405,96 @@ function WalletCard({ money, period, month, stage }: { money: AppMoney; period: 
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * Money that comes round (idea, 17 Dec): salary day and the fixed bills, each on its day with Confirm, which logs it
+ * as it is; the ones a few days off wait their turn.
+ */
+function ComingUp({ money, today, onConfirm }: { money: AppMoney; today: string; onConfirm: (due: NonNullable<AppMoney["expected"]>[number]) => void }) {
+  const [confirmed, setConfirmed] = useState<number[]>([]);
+  const soon = (money.expected ?? []).filter((due) => !confirmed.includes(due.id) && due.day <= addDays(today, 7)).sort((a, b) => a.day.localeCompare(b.day));
+  if (soon.length === 0) return null;
+  const when = (day: string) => (day < today ? "Overdue" : day === today ? "Today" : day === addDays(today, 1) ? "Tomorrow" : `${dayFmt(day, { weekday: "short", day: "numeric" })} · in ${Math.round((Date.parse(day) - Date.parse(today)) / 86_400_000)} days`);
+  return (
+    <section aria-label="Coming up">
+      <SectionTitle title="Coming up">
+        <span className="pb-0.5 text-[13px] text-secondary">comes round each month</span>
+      </SectionTitle>
+      <div className={`${CARD} mt-3 py-1`}>
+        {soon.map((due) => {
+          const ready = due.day <= today;
+          return (
+            <div key={due.id} className="flex min-h-[62px] items-center gap-3.5 px-[18px] [&+&]:border-t [&+&]:border-hairline">
+              <span className="grid size-10 shrink-0 place-items-center rounded-full text-white" style={{ background: due.earned ? sourceColor(due.group) : colorOf(due.group) }}>
+                <Glyph name={glyphFor(due.note, due.group, due.earned)} size={20} />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col py-2">
+                <span className="truncate text-[15.5px] font-semibold">{due.note}</span>
+                <span className={`text-[13px] ${ready ? "font-semibold text-primary" : "text-secondary"}`}>{when(due.day)}</span>
+              </span>
+              <span className={`shrink-0 text-[15px] font-semibold tabular-nums ${due.earned ? "text-gain" : ""}`}>
+                {due.earned ? "+" : "−"}
+                {short(due.amount)}
+              </span>
+              {ready && (
+                <button type="button" onClick={() => (onConfirm(due), setConfirmed([...confirmed, due.id]))} className="h-9 shrink-0 rounded-full bg-primary px-3.5 text-[14px] font-semibold text-white">
+                  Confirm
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The savings goal (idea, 17 Dec): the share of what comes in he means to keep, against what he keeps at this pace by
+ * the month's end; keeping it pays Finance at the end of the month, so Finance rewards results, not only logging.
+ */
+function Goal({ money, today, daysInMonth }: { money: AppMoney; today: string; daysInMonth: number }) {
+  const came = money.income?.month ?? 0;
+  if (!money.goal || came <= 0) return null;
+  const dayOfMonth = Number(today.slice(8, 10));
+  const projected = Math.round(((money.month / Math.max(1, dayOfMonth)) * daysInMonth) / 10_000) * 10_000;
+  const keep = Math.max(0, (came - projected) / came);
+  const goal = money.goal.keep;
+  const onTrack = keep >= goal;
+  const more = Math.max(0, Math.round((goal * came - (came - projected)) / 10_000) * 10_000);
+  return (
+    <section aria-label="Savings goal">
+      <SectionTitle title="Savings goal">
+        <button type="button" className="min-h-9 text-[15px] font-medium text-primary">
+          Edit
+        </button>
+      </SectionTitle>
+      <div className={`${CARD} mt-3 px-[18px] pt-4 pb-4`}>
+        <div className="flex items-center gap-3.5">
+          <span className="grid size-11 shrink-0 place-items-center rounded-full bg-gain/12 text-gain">
+            <Glyph name="target" size={22} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[20px] leading-6 font-bold tracking-[-0.3px]">Keep {Math.round(goal * 100)}% of income</p>
+            <p className="text-[13.5px] text-secondary">At this pace: {Math.round(keep * 100)}% by {daysInMonth} {dayFmt(today, { month: "short" })}</p>
+          </div>
+        </div>
+        <div className="relative mt-4 h-[10px] rounded-full bg-track">
+          <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${Math.min(100, keep * 100)}%`, background: onTrack ? "var(--gain)" : "var(--c-work)" }} />
+          <span className="absolute -top-1 -bottom-1 w-[3px] rounded-full bg-ink" style={{ left: `calc(${goal * 100}% - 1.5px)` }} />
+        </div>
+        <div className="relative mt-1.5 h-4 text-[12px] text-secondary tabular-nums">
+          <span className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: `${goal * 100}%` }}>
+            goal {Math.round(goal * 100)}%
+          </span>
+        </div>
+        <p className={`mt-3 rounded-[12px] px-3 py-2.5 text-[14px] font-medium ${onTrack ? "bg-gain/10 text-gain" : "bg-[color-mix(in_srgb,var(--c-work)_12%,transparent)] text-[#c2570c]"}`}>
+          {onTrack ? `On track: +${money.goal.points} Finance on ${daysInMonth} ${dayFmt(today, { month: "short" })}` : `Keep ${amount(more)} more by ${daysInMonth} ${dayFmt(today, { month: "short" })} for +${money.goal.points} Finance`}
+        </p>
+      </div>
+    </section>
   );
 }
 

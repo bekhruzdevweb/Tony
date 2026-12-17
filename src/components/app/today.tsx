@@ -3,13 +3,14 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { BIG3, big3Done, big3For } from "@/lib/big3-rules";
 import { layoutDay } from "@/lib/day-calendar";
-import { CATEGORY_NAMES, POINTS, inboxPoints, signed, staleInbox } from "@/lib/game-rules";
+import { CATEGORY_NAMES, POINTS, inboxPoints, signed, staleInbox, streakFactor } from "@/lib/game-rules";
 import { staysPut } from "@/lib/stays-put";
 import type { Task } from "@/lib/tasks";
 import { formatTime, localDate, minuteOfDay } from "@/lib/time";
 import { splitToday } from "@/lib/today";
 import { shiftDay } from "@/lib/week-rules";
 import { Timeline } from "./dashboard";
+import { FocusMode } from "./focus-mode";
 import { CARD, CoreSheet, LevelCard, WeekStrip, xpPreview } from "./game-ui";
 import type { ScreenProps } from "./screens";
 import { haptic } from "./telegram";
@@ -32,6 +33,8 @@ type Extra = {
   onMenu: () => void;
   /** The inbox, from the warning that it is costing points. */
   onInbox: () => void;
+  /** The nightly "Plan tomorrow": planning tomorrow with Tony in the chat. */
+  onPlanTomorrow?: () => void;
 };
 
 /** A day's reading order: timed tasks by their clock time, then the ones with no time. */
@@ -47,6 +50,8 @@ export function TodayScreen(props: ScreenProps & Extra) {
   const today = localDate(now);
   const game = state.game ?? null;
   const [core, setCore] = useState(false);
+  // Focus mode (17 Dec): Start fills the screen with the core and the session's countdown.
+  const [focus, setFocus] = useState<{ task: Task; at: number } | null>(null);
 
   const { carried: late, timed, done } = splitToday(state.tasks, now);
   const carried = late.filter((task) => !staysPut(task));
@@ -81,7 +86,7 @@ export function TodayScreen(props: ScreenProps & Extra) {
           <div className="min-w-0 space-y-4">
             {game && <LevelCard game={game} done={list.length - left} total={list.length} onOpen={() => setCore(true)} />}
             {game && <WeekStrip game={game} today={today} />}
-            <FocusCard tasks={timed.filter((task) => task.kind !== "prayer")} today={today} worth={worth} areaName={(task) => areaOf(task)?.name} onToggle={onToggle} onStart={onStart} />
+            <FocusCard tasks={timed.filter((task) => task.kind !== "prayer")} today={today} worth={worth} areaName={(task) => areaOf(task)?.name} onToggle={onToggle} onStart={(task) => (onStart(task), setFocus({ task, at: Date.now() }))} />
 
             <section className={`${CARD} py-1.5`} aria-label="Today">
               <div className="flex items-baseline justify-between px-[18px] pt-3 pb-1.5">
@@ -89,6 +94,7 @@ export function TodayScreen(props: ScreenProps & Extra) {
                 <span className="text-[14px] text-secondary">{list.length === 0 ? "nothing yet" : left === 0 ? "all done" : `${left} left`}</span>
               </div>
               <ul>
+                {game && <PlanRow game={game} now={now} onPlan={props.onPlanTomorrow} />}
                 {list.map((task) => (
                   <DayRow key={task.id} task={task} now={now} points={isOpen(task) ? worth(task).points : earned.get(task.id)} onOpen={onOpen} onToggle={onToggle} />
                 ))}
@@ -136,6 +142,18 @@ export function TodayScreen(props: ScreenProps & Extra) {
         </div>
       </div>
       {core && game && <CoreSheet game={game} onClose={() => setCore(false)} />}
+      {focus && game && (
+        <FocusMode
+          title={focus.task.title}
+          detail={[areaOf(focus.task)?.name, `${Math.min(25, focus.task.duration_minutes ?? 25)} min`].filter(Boolean).join(" · ")}
+          minutes={Math.min(25, focus.task.duration_minutes ?? 25)}
+          startedAt={focus.at}
+          stage={game.stage}
+          rings={game.rings}
+          onClose={() => setFocus(null)}
+          onDone={() => (onToggle(focus.task), setFocus(null))}
+        />
+      )}
     </div>
   );
 }
@@ -187,6 +205,44 @@ function DayRow({ task, now, points, overdue, after, onOpen, onToggle }: { task:
         </button>
         {after}
       </div>
+    </li>
+  );
+}
+
+/**
+ * The nightly "Plan tomorrow" (17 Dec: "daily planning is a task which repeats every single day ... high priority,
+ * and I do it in the evening"): from its time until tomorrow's Big 3 are chosen, like a task with the urgent ring.
+ * Worth the planning points with the streak's bonus (planning night after night builds Discipline); missing it by
+ * 23:00 costs Discipline. A tap plans tomorrow with Tony.
+ */
+function PlanRow({ game, now, onPlan }: { game: NonNullable<ScreenProps["state"]["game"]>; now: Date; onPlan?: () => void }) {
+  const at = game.planAt ?? "21:00";
+  const done = game.tomorrowPlanned === true;
+  if (!done && formatTime(now) < at) return null;
+  const streak = game.planStreak ?? 0;
+  const points = Math.round(POINTS.plan * streakFactor(done ? streak : streak + 1));
+  return (
+    <li className="flex min-h-[58px] items-center pl-[7px]">
+      <button type="button" onClick={() => (haptic("select"), onPlan?.())} aria-label={done ? "Tomorrow is planned" : "Plan tomorrow"} className="grid size-11 shrink-0 place-items-center">
+        <span className={`grid size-[22px] place-items-center rounded-full ${done ? "bg-primary" : "border-[1.8px]"}`} style={done ? undefined : { borderColor: "var(--p1)" }}>
+          {done && (
+            <svg viewBox="0 0 12 12" className="size-3" aria-hidden>
+              <path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="#fff" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
+        </span>
+      </button>
+      <button type="button" onClick={() => (haptic("select"), onPlan?.())} className="flex min-h-[58px] min-w-0 flex-1 items-center gap-2.5 border-b border-hairline py-2 pr-[18px] text-left">
+        <span className={`w-[46px] shrink-0 text-[15px] font-semibold tabular-nums ${done ? "text-secondary" : "text-ink"}`}>{at}</span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className={`truncate text-[15px] ${done ? "text-secondary line-through" : "text-ink"}`}>Plan tomorrow</span>
+          <span className="truncate text-[12.5px] text-secondary">
+            {done ? "Tomorrow's Big 3 chosen" : "Choose tomorrow's Big 3 with Tony"}
+            {streak > 0 ? ` · ${streak} ${streak === 1 ? "night" : "nights"} in a row` : ""}
+          </span>
+        </span>
+        <span className={`shrink-0 text-[13px] tabular-nums ${done ? "font-semibold text-gain" : "font-semibold text-primary"}`}>{signed(points)}</span>
+      </button>
     </li>
   );
 }

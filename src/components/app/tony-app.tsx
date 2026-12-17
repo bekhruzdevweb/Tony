@@ -313,6 +313,7 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
       {tab === "today" && (
         <TodayScreen
           {...screen}
+          onPlanTomorrow={() => (setTab("tony"), void tell("Plan tomorrow"))}
           onQuickAdd={tell}
           onReschedule={reschedule}
           onBig3={(action, payload) => void act(action, payload)}

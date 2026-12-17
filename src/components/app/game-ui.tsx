@@ -6,6 +6,7 @@ import type { AppGame } from "@/lib/app-types";
 import { CATEGORY_NAMES, RINGS, categoryOf, daysBetween, isCategory, signed, taskPoints, xpAt, type Category } from "@/lib/game-rules";
 import type { Task } from "@/lib/tasks";
 import { localDate } from "@/lib/time";
+import { CoreOrb } from "./core-orb";
 import { pushBack } from "./telegram";
 
 /** Each category's colour (globals.css), for dots and bars; text stays ink or secondary. */
@@ -74,13 +75,13 @@ export function LevelProgress({ game }: { game: AppGame }) {
 
 /**
  * The level card (the mockup's top card): the season, the level with its bar, today's progress, and the core on
- * the right, breathing; a day in the red dims it. A tap opens "My core".
+ * the right, alive (turning, breathing, its dust twinkling; 17 Dec); a day in the red dims it. A tap opens "My core".
  */
 export function LevelCard({ game, done, total, onOpen }: { game: AppGame; done: number; total: number; onOpen: () => void }) {
   const red = game.today < 0;
   return (
     <button type="button" onClick={onOpen} aria-label={`My core: level ${game.level}`} className={`${CARD} relative block h-[196px] w-full overflow-hidden text-left`}>
-      <Image src={coreSrc(game.stage)} alt="" width={232} height={232} loading="eager" fetchPriority="high" className={`core-breathe pointer-events-none absolute -top-[14px] -right-[34px] size-[232px] ${red ? "core-dim" : ""}`} />
+      <CoreOrb stage={game.stage} rings={game.rings} dim={red} size={232} pulse={done} energy={Math.max(-1, Math.min(1, game.today / GOOD_DAY))} className="absolute -top-[14px] -right-[34px]" />
       <div className="absolute top-5 left-5 flex w-[170px] flex-col gap-2 sm:w-[240px]">
         <p className="text-[13px] font-medium text-secondary">
           Season {game.season} · Day {game.seasonDay} of 84

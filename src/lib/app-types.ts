@@ -2,7 +2,27 @@
 import type { Task } from "./tasks";
 
 export type AppProject = { id: number; name: string; color: string; sort_order: number };
-export type AppMessage = { id: number; role: "user" | "tony"; text: string; channel: "telegram" | "app"; created_at: string };
+export type AppMessage = { id: number; role: "user" | "tony"; text: string; channel: "telegram" | "app"; created_at: string; card?: AppChatCard; voice?: { seconds: number } };
+
+/**
+ * What Telegram cannot show, in the app's chat with Tony (phase 5, 17 Dec: "most of the features should be
+ * available in our chat inside the mini app ... so that I only plan inside my app"): a card under Tony's words.
+ */
+export type AppChatCard =
+  /** Tomorrow's Big 3 to pick from: what is open, urgent or tied to the week's priorities. */
+  | { kind: "big3"; day: string; options: { id: number; title: string; minutes?: number | null; area?: string | null; urgent?: boolean; pick?: number; at?: string | null; hint?: string | null }[]; points: number; streak: number }
+  /** The day's wrap-up before planning tomorrow: each unfinished task to tomorrow, another day, or drop (his say). */
+  | { kind: "wrapup"; day: string; done: number; total: number; items: { id: number; title: string; minutes: number; chosen?: string | null }[] }
+  /** Sunday's look back before planning: planned against done, each category's points, and what kept moving. */
+  | { kind: "review"; week: string; done: number; planned: number; won: number; lost: number; categories: { id: string; name: string; points: number }[]; movers: { id: number; title: string; moves: number; chosen?: string | null }[] }
+  /** The week's priorities: Tony's suggestions and his own, up to three. */
+  | { kind: "priorities"; week: string; options: { title: string; picked: boolean; why?: string }[] }
+  /** Last week's unfinished, each to give a time, keep for someday or drop. */
+  | { kind: "unfinished"; items: { id: number; title: string; minutes: number; urgent?: boolean; times: string[]; chosen?: string | null; clash?: string | null }[] }
+  /** The week as it stands: each day's load and what is on it. */
+  | { kind: "week"; week: string; days: { day: string; minutes: number; items: { title: string; at: string; urgent?: boolean }[] }[]; points: number }
+  /** A plan made: what it earned and the streak it keeps. */
+  | { kind: "done"; title: string; detail: string; points: string; streak?: string };
 export type AppMemory = { id: number; fact: string; created_at: string; layer?: "week" | "month" | "always"; goal?: boolean; confirmed_at?: string; mentions?: number };
 
 export type AppSettings = {
@@ -88,6 +108,11 @@ export type AppGame = {
   nextRing: number | null;
   /** Which picture of the core (public/core/stage-N.png). */
   stage: number;
+  /** The nightly "Plan tomorrow" (17 Dec): when it comes up ("21:00"), and the nights in a row it was done. */
+  planAt?: string;
+  planStreak?: number;
+  /** Tomorrow's Big 3 chosen already: tonight's planning is done. */
+  tomorrowPlanned?: boolean;
   /** Day of the season, 1 to 84, and its number. */
   seasonDay: number;
   season: number;
@@ -156,6 +181,10 @@ export type AppMoney = {
   lastMonthToDate?: number | null;
   /** Last month's spending added up day by day (index 0 is the 1st), for the pace chart's grey line. */
   lastMonthCumulative?: number[];
+  /** Money that comes round (salary day, fixed bills): due on its day, confirmed in one tap. */
+  expected?: { id: number; earned: boolean; note: string; amount: number; day: string; group: string }[];
+  /** What he means to keep of what comes in (a share), and the Finance points for keeping it by the month's end. */
+  goal?: { keep: number; points: number };
   /** What he buys again and again (the same words, its usual amount), for one-tap logging. */
   frequent?: { note: string; amount: number; category: string }[];
   /** What came in (17 Dec): this month and week, by source, the latest, what repeats, and last month's whole. */

@@ -8,6 +8,7 @@ import { MAX_WEEK_GOALS, shiftDay } from "@/lib/week-rules";
 import { CalendarScreen } from "./calendar";
 import type { GoalAction } from "./dashboard";
 import { CARD } from "./game-ui";
+import { WeekGlance } from "./week-glance";
 import type { ScreenProps } from "./screens";
 import { haptic, pushBack } from "./telegram";
 
@@ -46,7 +47,7 @@ export function WeekTab(props: ScreenProps & { onGoal: (action: GoalAction, payl
     <div className="grid grid-cols-2 rounded-[10px] bg-[color-mix(in_srgb,var(--secondary)_14%,transparent)] p-0.5" role="tablist" aria-label="Plan or calendar">
       {(["plan", "calendar"] as const).map((option) => (
         <button key={option} type="button" role="tab" aria-selected={view === option} onClick={() => (haptic("select"), setView(option))} className={`h-8 rounded-[8px] px-3.5 text-[13px] font-semibold ${view === option ? "bg-background shadow-sm" : "text-secondary"}`}>
-          {option === "plan" ? "Plan" : "Calendar"}
+          {option === "plan" ? "List" : "Calendar"}
         </button>
       ))}
     </div>
@@ -59,10 +60,12 @@ export function WeekTab(props: ScreenProps & { onGoal: (action: GoalAction, payl
       </div>
     );
   }
-  return <WeekPlan {...props} toggle={toggle} />;
+  // The week at a glance (17 Dec): planning itself moved into the chat with Tony.
+  return <WeekGlance state={props.state} now={props.now} onGoal={props.onGoal} onTony={props.onTony} toggle={toggle} />;
 }
 
-function WeekPlan({ state, now, onGoal, onPlan, onTimes, onTony, toggle }: { state: AppState; now: Date; onGoal: (action: GoalAction, payload: Record<string, unknown>) => void; onPlan: (action: PlanAction, payload: Record<string, unknown>) => void; onTimes: (id: number) => Promise<string[]>; onTony: () => void; toggle: React.ReactNode }) {
+/** The in-app planning page of phase 4; its steps move into the chat with Tony (phase 5). */
+export function WeekPlan({ state, now, onGoal, onPlan, onTimes, onTony, toggle }: { state: AppState; now: Date; onGoal: (action: GoalAction, payload: Record<string, unknown>) => void; onPlan: (action: PlanAction, payload: Record<string, unknown>) => void; onTimes: (id: number) => Promise<string[]>; onTony: () => void; toggle: React.ReactNode }) {
   const plan = state.weekPlan ?? null;
   const [asking, setAsking] = useState<AppPlan["items"][number] | null>(null);
   const season = state.game?.season;
