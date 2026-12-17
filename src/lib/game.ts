@@ -6,7 +6,7 @@ import type { AppGame, AppGrowth, AppMoney } from "./app-types";
 import { requireDb } from "./db";
 import { logEvent } from "./events";
 import { esc, i } from "./html";
-import { getSettings, updateSettings } from "./settings";
+import { getSettings, updateSettings, type Settings } from "./settings";
 import { isPrayer, OPEN_STATUSES, type Task } from "./tasks";
 import { addMinutes, dayBounds, formatTime, hisDate, localDate, minuteOfDay, parseClock, parseLocalDateTime } from "./time";
 import * as R from "./game-rules";
@@ -565,12 +565,78 @@ export async function setBudget(input: { month?: unknown; limits?: unknown }): P
   if (!month) return { ok: false, error: "the month's budget must be an amount of so'm" };
   const given = input.limits && typeof input.limits === "object" ? (input.limits as Record<string, unknown>) : {};
   const limits = Object.fromEntries(R.EXPENSE_CATEGORIES.map((id) => [id, R.parseAmount((given[id] ?? 0) as string | number) ?? 0]));
+  return saveBudget({ month, limits });
+}
+
+/** Stores part of settings.budget (the budget, the repeats or the goal), keeping the rest as it is. */
+async function saveBudget(change: NonNullable<Settings["budget"]>): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    await updateSettings({ budget: { month, limits } });
+    await updateSettings({ budget: { ...((await getSettings()).budget ?? {}), ...change } });
   } catch (error) {
     return { ok: false, error: /budget/i.test(String(error)) ? NEEDS_MONEY_UPDATE : String(error) };
   }
   return { ok: true };
+}
+
+/**
+ * Money that comes round each month (idea 7, 17 Dec): "Repeats monthly" on a line he logs. Its words, amount, category
+ * or source and its day of the month; the same words again change the one there is.
+ */
+export async function addRepeat(input: { earned: boolean; amount: unknown; note: unknown; group: unknown; day: unknown }): Promise<{ ok: true } | { ok: false; error: string }> {
+  const amount = R.parseAmount(input.amount as string | number);
+  const note = typeof input.note === "string" ? input.note.trim().slice(0, 60) : "";
+  const day = Math.round(Number(input.day));
+  if (!amount) return { ok: false, error: "amount must be a number of so'm" };
+  if (!note) return { ok: false, error: "a line that repeats needs its words (Rent, Salary…)" };
+  if (!(day >= 1 && day <= 31)) return { ok: false, error: "which day of the month?" };
+  const groups: readonly string[] = input.earned ? R.INCOME_SOURCES : R.EXPENSE_CATEGORIES;
+  const group = typeof input.group === "string" && groups.includes(input.group) ? input.group : "other";
+  const repeats = (await getSettings()).budget?.repeats ?? [];
+  const same = repeats.find((repeat) => repeat.earned === input.earned && repeat.note.toLowerCase() === note.toLowerCase());
+  const fresh = () => `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  let id = same?.id ?? fresh();
+  while (!same && repeats.some((repeat) => repeat.id === id)) id = fresh();
+  const next: R.MoneyRepeat = { id, earned: input.earned, amount, note, group, day };
+  return saveBudget({ repeats: [...repeats.filter((repeat) => repeat !== same), next] });
+}
+
+/** A repeat passed over for one month (YYYY-MM), or stopped for good. */
+export async function changeRepeat(id: string, change: { skip?: string; stop?: boolean }): Promise<{ ok: true } | { ok: false; error: string }> {
+  const repeats = (await getSettings()).budget?.repeats ?? [];
+  if (!repeats.some((repeat) => repeat.id === id)) return { ok: false, error: "That one no longer repeats" };
+  if (change.stop) return saveBudget({ repeats: repeats.filter((repeat) => repeat.id !== id) });
+  const month = typeof change.skip === "string" && /^\d{4}-\d{2}$/.test(change.skip) ? change.skip : undefined;
+  if (!month) return { ok: false, error: "Which month?" };
+  return saveBudget({ repeats: repeats.map((repeat) => (repeat.id === id ? { ...repeat, skips: [...new Set([...(repeat.skips ?? []), month])].slice(-6) } : repeat)) });
+}
+
+/** The savings goal (idea 8, 17 Dec): the share of what comes in to keep by the month's end (+50 Finance), or none. */
+export async function setGoal(keep: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (keep === null || keep === 0) return saveBudget({ goal: null });
+  const share = Number(keep);
+  if (!(share > 0 && share < 1)) return { ok: false, error: "the goal is a share of what comes in, 10% to 50%" };
+  return saveBudget({ goal: { keep: Math.round(share * 100) / 100 } });
+}
+
+/**
+ * The savings goal at the month's end (its last day, 23:00): kept at least the share he set of what came in, +50
+ * Finance. Nothing came in, or no goal: nothing. Never throws.
+ */
+async function settleGoal(day: string): Promise<void> {
+  try {
+    const keep = (await getSettings()).budget?.goal?.keep;
+    if (!keep) return;
+    const monthStart = `${day.slice(0, 7)}-01`;
+    const [earned, spentRows] = await Promise.all([earnedBetween(monthStart, day), db().from("expenses").select("amount").gte("spent_on", monthStart).lte("spent_on", day)]);
+    if (spentRows.error) throw new Error(spentRows.error.message);
+    const spent = ((spentRows.data ?? []) as { amount: number }[]).reduce((total, row) => total + Number(row.amount), 0);
+    const share = R.keptShare(earned, spent);
+    if (share === undefined || share < keep) return;
+    const month = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long" }).format(new Date(`${day}T12:00:00Z`));
+    await award({ key: `goal:${day.slice(0, 7)}`, day, category: "finance", points: R.GOAL_POINTS, reason: `Kept ${Math.round(share * 100)}% of ${month}'s income (goal ${Math.round(keep * 100)}%)` });
+  } catch (error) {
+    console.error("Game: could not count the savings goal:", error);
+  }
 }
 
 /** Logs a one-line money message from Telegram ("45k taxi", "+4.5m salary"; game-rules moneyLine), in plain code. */
@@ -679,6 +745,9 @@ export async function settleDay(state: GameState, now = new Date()): Promise<voi
       if (done === 0) await award({ key: `idle:${category}:${day}`, day, category, points: R.POINTS.idle, reason: `${R.CATEGORY_NAMES[category]}: nothing done for ${R.POINTS.idleDays} days` });
     }
   }
+
+  // The savings goal (idea 8): on the month's last day, what he kept of what came in.
+  if (R.addDays(day, 1).endsWith("-01")) await settleGoal(day);
 
   // The inbox (his rule, 17 Dec): what sits there undone more than three days costs Discipline every night.
   const inbox = await db().from("tasks").select("id, status, created_at").eq("status", "inbox");
@@ -1012,7 +1081,10 @@ export async function moneyForApp(now = new Date()): Promise<AppMoney | null> {
       byCategory: byCategory(month),
       weekByCategory: byCategory(week).map(({ id, amount }) => ({ id, amount })),
       recent: month.slice(0, 200).map((row) => ({ id: row.id, amount: row.amount, category: row.category, note: row.note, day: row.day, at: row.created_at })),
-      budget: settings.budget ?? null,
+      budget: settings.budget?.month ? { month: settings.budget.month, limits: settings.budget.limits ?? {} } : null,
+      // Money that comes round (idea 7): what is still to come this month and in the week ahead.
+      expected: R.expectedMoney(settings.budget?.repeats ?? [], [...month.map((row) => ({ earned: false, note: row.note, day: row.day })), ...(into ? between(into, monthStart).map((row) => ({ earned: true, note: row.note, day: row.day })) : [])], today),
+      ...(settings.budget?.goal?.keep ? { goal: { keep: settings.budget.goal.keep, points: R.GOAL_POINTS } } : {}),
       days: [...daily].map(([day, amount]) => ({ day, amount })).sort((a, b) => a.day.localeCompare(b.day)),
       lastMonthToDate: last.length ? sum(last.filter((row) => Number(row.day.slice(8, 10)) <= dayOfMonth)) : null,
       ...(lastCumulative ? { lastMonthCumulative: lastCumulative } : {}),

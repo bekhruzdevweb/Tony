@@ -1,6 +1,6 @@
 import "server-only";
 import { requireDb } from "./db";
-import type { GameState } from "./game-rules";
+import type { GameState, MoneyRepeat } from "./game-rules";
 
 export type Settings = {
   timezone: string;
@@ -35,8 +35,12 @@ export type Settings = {
   pending_slot_at?: string | null;
   /** The game (Tony 2.0, migration 0038): null until it starts; absent before the migration. */
   game?: GameState | null;
-  /** The Money page's budget (migration 0040): the month's total and each spending category's limit, in so'm. */
-  budget?: { month: number; limits: Record<string, number> } | null;
+  /**
+   * The Money page's budget (migration 0040): the month's total and each spending category's limit, in so'm; since
+   * 17 Dec also the money that comes round each month and the savings goal (a share of what comes in). Each is
+   * optional: a goal can be set before a budget.
+   */
+  budget?: { month?: number; limits?: Record<string, number>; repeats?: MoneyRepeat[]; goal?: { keep: number } | null } | null;
 };
 
 /** How long a tapped [✏️ Other time] waits for the time he types. */

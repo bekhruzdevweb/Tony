@@ -22,7 +22,7 @@ import { updateSettings } from "@/lib/settings";
 import { moveToLane } from "@/lib/actions";
 import { habitFor, isHabit, streakLine } from "@/lib/habits";
 import { finishTask } from "@/lib/recurrence";
-import { deleteLine, logExpense, logIncome, revokeDone, setBudget, updateLine } from "@/lib/game";
+import { addRepeat, changeRepeat, deleteLine, logExpense, logIncome, revokeDone, setBudget, setGoal, updateLine } from "@/lib/game";
 import type { Task } from "@/lib/tasks";
 
 // Chat goes through the AI model, which can take a few seconds.
@@ -299,7 +299,24 @@ export async function POST(request: Request) {
       case "expense_add":
       case "income_add": {
         const line = { amount: Number(body.amount), note: typeof body.note === "string" ? body.note : null, day: typeof body.day === "string" ? body.day : null };
-        const result = body.action === "income_add" ? await logIncome({ ...line, source: String(body.source ?? "other") }) : await logExpense({ ...line, category: String(body.category ?? "other") });
+        const earned = body.action === "income_add";
+        const result = earned ? await logIncome({ ...line, source: String(body.source ?? "other") }) : await logExpense({ ...line, category: String(body.category ?? "other") });
+        if (!result.ok) problem = result.error;
+        // "Repeats monthly" (idea 7): the same line on the same day each month, waiting under Coming up.
+        else if (body.repeat === true) {
+          const repeat = await addRepeat({ earned, amount: line.amount, note: line.note, group: earned ? body.source : body.category, day: Number(result.day.slice(8, 10)) });
+          if (!repeat.ok) problem = repeat.error;
+        }
+        break;
+      }
+      case "repeat_skip":
+      case "repeat_stop": {
+        const result = await changeRepeat(String(body.id ?? ""), body.action === "repeat_stop" ? { stop: true } : { skip: typeof body.month === "string" ? body.month : undefined });
+        if (!result.ok) problem = result.error;
+        break;
+      }
+      case "goal_set": {
+        const result = await setGoal(body.keep ?? null);
         if (!result.ok) problem = result.error;
         break;
       }

@@ -517,3 +517,44 @@ export function parseAmount(text: string | number): number | undefined {
   const factor = /^(k|ming|thousand|тыс)/.test(unit) ? 1_000 : /^(m|mln|million|mil|млн)/.test(unit) ? 1_000_000 : 1;
   return Math.round(value * factor);
 }
+
+// ── Money that comes round, and the savings goal (17 Dec, ideas 7 and 8) ──
+
+/** A line that comes round each month on its day (salary, rent, internet); Confirm logs it. `skips`: months passed over. */
+export type MoneyRepeat = { id: string; earned: boolean; amount: number; note: string; group: string; day: number; skips?: string[] };
+export type ExpectedMoney = { id: string; earned: boolean; note: string; amount: number; day: string; group: string };
+
+/** A repeat's date in a month (YYYY-MM): the 31st is the last day of a shorter month. */
+export function repeatDate(day: number, month: string): string {
+  const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
+  return `${month}-${String(Math.min(Math.max(1, Math.round(day)), last)).padStart(2, "0")}`;
+}
+
+/**
+ * What still comes round this month (and in the week ahead), not logged yet in its month: a line with the same words,
+ * spent or earned as the repeat is, counts as it. Soonest first.
+ */
+export function expectedMoney(repeats: MoneyRepeat[], logged: { earned: boolean; note: string | null; day: string }[], today: string, ahead = 7): ExpectedMoney[] {
+  const month = today.slice(0, 7);
+  const next = addDays(`${month}-28`, 7).slice(0, 7);
+  const until = addDays(today, ahead);
+  const key = (earned: boolean, note: string | null) => `${earned ? "+" : "-"}${(note ?? "").trim().toLowerCase()}`;
+  const done = new Set(logged.map((line) => `${line.day.slice(0, 7)}|${key(line.earned, line.note)}`));
+  const out: ExpectedMoney[] = [];
+  for (const repeat of repeats) {
+    for (const which of [month, next]) {
+      const day = repeatDate(repeat.day, which);
+      if ((which === next && day > until) || repeat.skips?.includes(which) || done.has(`${which}|${key(repeat.earned, repeat.note)}`)) continue;
+      out.push({ id: repeat.id, earned: repeat.earned, note: repeat.note, amount: repeat.amount, day, group: repeat.group });
+    }
+  }
+  return out.sort((a, b) => a.day.localeCompare(b.day) || a.note.localeCompare(b.note));
+}
+
+/** The savings goal's choices: the share of what comes in he means to keep. */
+export const GOAL_KEEPS = [0.1, 0.2, 0.3, 0.4, 0.5] as const;
+/** What keeping it by the month's end pays (Finance). */
+export const GOAL_POINTS = 50;
+
+/** The share of what came in that he kept: undefined when nothing came in. */
+export const keptShare = (earned: number, spent: number): number | undefined => (earned > 0 ? (earned - spent) / earned : undefined);

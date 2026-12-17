@@ -210,8 +210,8 @@ export type AppMoney = {
   lastMonthToDate?: number | null;
   /** Last month's spending added up day by day (index 0 is the 1st), for the pace chart's grey line. */
   lastMonthCumulative?: number[];
-  /** Money that comes round (salary day, fixed bills): due on its day, confirmed in one tap. */
-  expected?: { id: number; earned: boolean; note: string; amount: number; day: string; group: string }[];
+  /** Money that comes round (salary day, fixed bills): still to come this month and in the week ahead; Confirm logs it. */
+  expected?: { id: string; earned: boolean; note: string; amount: number; day: string; group: string }[];
   /** What he means to keep of what comes in (a share), and the Finance points for keeping it by the month's end. */
   goal?: { keep: number; points: number };
   /** What he buys again and again (the same words, its usual amount), for one-tap logging. */

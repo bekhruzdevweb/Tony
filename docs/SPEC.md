@@ -281,7 +281,10 @@ on 17 Dec, "like someone who works at Apple as a UX designer"): spending and inc
 content, other), the month as a card, one-tap Quick log, a keypad for the rest, the spending pace against the
 budget and last month, where it goes and comes from, highlights and every line (migration `0040_money.sql`). In
 Telegram a plain money line ("45k taxi", "+4.5m salary") is logged in code, never through the AI, with Undo and
-Change category; a reminder, a plan, a time, a question or a count ("10k steps") still goes to Tony.
+Change category; a reminder, a plan, a time, a question or a count ("10k steps") still goes to Tony. Money that comes
+round (17 Dec): a line logged with "Repeats monthly" waits under Coming up on its day each month, with Confirm, until
+a line with its words is logged that month (skip a month, or stop it, with a tap). The savings goal: a share of what
+comes in to keep (10% to 50%); kept on the month's last night, +50 Finance; missed, nothing.
 
 Tony in the app (phase 5, 17 Dec, "so that I only plan inside my app", on his phone too) plans in the chat with
 cards under Tony's words (migration `0041_chat_cards.sql`). Plan tomorrow (the chat's button, Today's nightly row

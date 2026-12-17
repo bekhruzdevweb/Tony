@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useEffect, useState, type ReactNode } from "react";
 import type { AppMoney, AppResult, AppState } from "@/lib/app-types";
-import { EXPENSE_CATEGORIES, EXPENSE_NAMES, INCOME_NAMES, INCOME_SOURCES, POINTS, addDays, mondayOf, parseAmount, signed, type ExpenseCategory, type IncomeSource } from "@/lib/game-rules";
+import { EXPENSE_CATEGORIES, EXPENSE_NAMES, GOAL_KEEPS, GOAL_POINTS, INCOME_NAMES, INCOME_SOURCES, POINTS, addDays, mondayOf, parseAmount, signed, type ExpenseCategory, type IncomeSource } from "@/lib/game-rules";
 import { formatTime, localDate } from "@/lib/time";
 import { CARD } from "./game-ui";
 import { haptic, pushBack } from "./telegram";
@@ -79,6 +79,7 @@ const GLYPHS: Record<string, ReactNode> = {
   gap: <circle cx="12" cy="12" r="7.5" strokeDasharray="3 3" />,
   wifi: <path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.8 16a5 5 0 0 1 6.4 0M12 19.5h.01" />,
   phone: <path d="M7.5 2.5h9a1 1 0 0 1 1 1v17a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-17a1 1 0 0 1 1-1zM11 18.5h2" />,
+  repeat: <path d="M17 2.5l3 3-3 3M4 11.5v-1a5 5 0 0 1 5-5h11M7 21.5l-3-3 3-3M20 12.5v1a5 5 0 0 1-5 5H4" />,
   target: (
     <>
       <circle cx="12" cy="12" r="8" />
@@ -132,7 +133,7 @@ const repeatsOf = (money: AppMoney, earned: boolean): Repeat[] =>
     : (money.frequent ?? []).map((entry) => ({ note: entry.note, amount: entry.amount, group: entry.category, earned: false }));
 
 /** The actions the Money page takes; the server writes them, the game counts them. */
-export type MoneyAction = "expense_add" | "expense_update" | "expense_delete" | "income_add" | "income_update" | "income_delete" | "budget_set";
+export type MoneyAction = "expense_add" | "expense_update" | "expense_delete" | "income_add" | "income_update" | "income_delete" | "budget_set" | "repeat_skip" | "repeat_stop" | "goal_set";
 
 /** A day as he says it: "Today", "Yesterday", "Monday 14 Dec". */
 function dayTitle(day: string, today: string): string {
@@ -174,6 +175,7 @@ export function MoneyScreen({ state, now, onMoney }: { state: AppState; now: Dat
   const [period, setPeriod] = useState<"month" | "week">("month");
   const [sheet, setSheet] = useState<{ entry?: Entry; earned?: boolean } | null>(null);
   const [budgeting, setBudgeting] = useState(false);
+  const [goalEditing, setGoalEditing] = useState(false);
   const [toast, setToast] = useState<{ text: string; earned: boolean; undo?: () => void } | null>(null);
   useEffect(() => {
     if (!toast) return;
@@ -187,9 +189,9 @@ export function MoneyScreen({ state, now, onMoney }: { state: AppState; now: Dat
   const finance = state.game?.categories.find((category) => category.id === "finance");
 
   /** Logs a line and says so at the bottom, with Undo for a slip of the thumb. */
-  const log = async (earned: boolean, payload: { amount: number; group: string; note: string | null; day: string }) => {
+  const log = async (earned: boolean, payload: { amount: number; group: string; note: string | null; day: string; repeat?: boolean }) => {
     haptic("success");
-    const result = await onMoney(earned ? "income_add" : "expense_add", { amount: payload.amount, note: payload.note, day: payload.day, [earned ? "source" : "category"]: payload.group });
+    const result = await onMoney(earned ? "income_add" : "expense_add", { amount: payload.amount, note: payload.note, day: payload.day, [earned ? "source" : "category"]: payload.group, ...(payload.repeat ? { repeat: true } : {}) });
     if (!result.ok) return;
     const added = result.state?.money ? entriesOf(result.state.money).find((row) => row.earned === earned && row.amount === payload.amount && (row.note ?? "") === (payload.note ?? "")) : undefined;
     const what = payload.note || (earned ? sourceName(payload.group) : nameOf(payload.group));
@@ -231,10 +233,10 @@ export function MoneyScreen({ state, now, onMoney }: { state: AppState; now: Dat
               <div className="-mt-2">
                 <WalletCard money={money} period={period} month={month} stage={state.game?.stage ?? 1} />
               </div>
-              <ComingUp money={money} today={today} onConfirm={(due) => void log(due.earned, { amount: due.amount, group: due.group, note: due.note, day: today })} />
+              <ComingUp money={money} today={today} onConfirm={(due) => void log(due.earned, { amount: due.amount, group: due.group, note: due.note, day: due.day < today ? due.day : today })} onChange={(action, payload) => void onMoney(action, payload)} />
               <QuickLog money={money} onLog={(repeat) => void log(repeat.earned, { amount: repeat.amount, group: repeat.group, note: repeat.note, day: today })} onMore={() => setSheet({ earned: false })} />
               <Pace money={money} period={period} today={today} daysInMonth={daysInMonth} daysLeft={daysLeft} month={month} onBudget={() => setBudgeting(true)} />
-              <Goal money={money} today={today} daysInMonth={daysInMonth} />
+              <Goal money={money} today={today} daysInMonth={daysInMonth} onEdit={() => setGoalEditing(true)} />
               <Breakdown money={money} period={period} daysInMonth={daysInMonth} />
               <Highlights money={money} today={today} daysInMonth={daysInMonth} month={month} />
               <Activity money={money} today={today} onOpen={(entry) => setSheet({ entry })} />
@@ -288,6 +290,7 @@ export function MoneyScreen({ state, now, onMoney }: { state: AppState; now: Dat
         />
       )}
       {budgeting && money && <BudgetSheet money={money} onClose={() => setBudgeting(false)} onSave={(payload) => void onMoney("budget_set", payload)} />}
+      {goalEditing && money && <GoalSheet money={money} today={today} daysInMonth={daysInMonth} onClose={() => setGoalEditing(false)} onSave={(keep) => void onMoney("goal_set", { keep })} />}
     </div>
   );
 }
@@ -409,14 +412,17 @@ function WalletCard({ money, period, month, stage }: { money: AppMoney; period: 
 }
 
 /**
- * Money that comes round (idea, 17 Dec): salary day and the fixed bills, each on its day with Confirm, which logs it
- * as it is; the ones a few days off wait their turn.
+ * Money that comes round (idea 7, 17 Dec): salary day and the fixed bills, each on its day with Confirm, which logs it
+ * as it is; the ones still to come this month wait their turn. A tap on one: skip it this month, or stop it.
  */
-function ComingUp({ money, today, onConfirm }: { money: AppMoney; today: string; onConfirm: (due: NonNullable<AppMoney["expected"]>[number]) => void }) {
-  const [confirmed, setConfirmed] = useState<number[]>([]);
-  const soon = (money.expected ?? []).filter((due) => !confirmed.includes(due.id) && due.day <= addDays(today, 7)).sort((a, b) => a.day.localeCompare(b.day));
+function ComingUp({ money, today, onConfirm, onChange }: { money: AppMoney; today: string; onConfirm: (due: NonNullable<AppMoney["expected"]>[number]) => void; onChange: (action: "repeat_skip" | "repeat_stop", payload: Record<string, unknown>) => void }) {
+  const [hidden, setHidden] = useState<string[]>([]);
+  const [open, setOpen] = useState<string | null>(null);
+  const soon = (money.expected ?? []).filter((due) => !hidden.includes(`${due.id}|${due.day}`)).sort((a, b) => a.day.localeCompare(b.day));
   if (soon.length === 0) return null;
-  const when = (day: string) => (day < today ? "Overdue" : day === today ? "Today" : day === addDays(today, 1) ? "Tomorrow" : `${dayFmt(day, { weekday: "short", day: "numeric" })} · in ${Math.round((Date.parse(day) - Date.parse(today)) / 86_400_000)} days`);
+  const days = (day: string) => Math.round((Date.parse(day) - Date.parse(today)) / 86_400_000);
+  const when = (day: string) => (day < today ? `${dayFmt(day, { weekday: "short", day: "numeric" })} · due` : day === today ? "Today" : day === addDays(today, 1) ? "Tomorrow" : `${dayFmt(day, { weekday: "short", day: "numeric" })} · in ${days(day)} days`);
+  const hide = (due: { id: string; day: string }) => setHidden([...hidden, `${due.id}|${due.day}`]);
   return (
     <section aria-label="Coming up">
       <SectionTitle title="Coming up">
@@ -425,23 +431,38 @@ function ComingUp({ money, today, onConfirm }: { money: AppMoney; today: string;
       <div className={`${CARD} mt-3 py-1`}>
         {soon.map((due) => {
           const ready = due.day <= today;
+          const key = `${due.id}|${due.day}`;
           return (
-            <div key={due.id} className="flex min-h-[62px] items-center gap-3.5 px-[18px] [&+&]:border-t [&+&]:border-hairline">
-              <span className="grid size-10 shrink-0 place-items-center rounded-full text-white" style={{ background: due.earned ? sourceColor(due.group) : colorOf(due.group) }}>
-                <Glyph name={glyphFor(due.note, due.group, due.earned)} size={20} />
-              </span>
-              <span className="flex min-w-0 flex-1 flex-col py-2">
-                <span className="truncate text-[15.5px] font-semibold">{due.note}</span>
-                <span className={`text-[13px] ${ready ? "font-semibold text-primary" : "text-secondary"}`}>{when(due.day)}</span>
-              </span>
-              <span className={`shrink-0 text-[15px] font-semibold tabular-nums ${due.earned ? "text-gain" : ""}`}>
-                {due.earned ? "+" : "−"}
-                {short(due.amount)}
-              </span>
-              {ready && (
-                <button type="button" onClick={() => (onConfirm(due), setConfirmed([...confirmed, due.id]))} className="h-9 shrink-0 rounded-full bg-primary px-3.5 text-[14px] font-semibold text-white">
-                  Confirm
+            <div key={key} className="[&+&]:border-t [&+&]:border-hairline">
+              <div className="flex min-h-[62px] items-center gap-3.5 px-[18px]">
+                <button type="button" onClick={() => (haptic("select"), setOpen(open === key ? null : key))} aria-expanded={open === key} className="flex min-w-0 flex-1 items-center gap-3.5 text-left">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-full text-white" style={{ background: due.earned ? sourceColor(due.group) : colorOf(due.group) }}>
+                    <Glyph name={glyphFor(due.note, due.group, due.earned)} size={20} />
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col py-2">
+                    <span className="truncate text-[15.5px] font-semibold">{due.note}</span>
+                    <span className={`text-[13px] ${ready ? "font-semibold text-primary" : "text-secondary"}`}>{when(due.day)}</span>
+                  </span>
+                  <span className={`shrink-0 text-[15px] font-semibold tabular-nums ${due.earned ? "text-gain" : ""}`}>
+                    {due.earned ? "+" : "−"}
+                    {short(due.amount)}
+                  </span>
                 </button>
+                {ready && (
+                  <button type="button" onClick={() => (onConfirm(due), hide(due))} className="h-9 shrink-0 rounded-full bg-primary px-3.5 text-[14px] font-semibold text-white">
+                    Confirm
+                  </button>
+                )}
+              </div>
+              {open === key && (
+                <div className="fade-in flex gap-2 px-[18px] pb-3 pl-[72px]">
+                  <button type="button" onClick={() => (haptic("select"), onChange("repeat_skip", { id: due.id, month: due.day.slice(0, 7) }), hide(due), setOpen(null))} className="h-9 rounded-full bg-page px-3.5 text-[14px] font-semibold">
+                    Skip this month
+                  </button>
+                  <button type="button" onClick={() => (haptic("select"), onChange("repeat_stop", { id: due.id }), setHidden([...hidden, ...soon.filter((one) => one.id === due.id).map((one) => `${one.id}|${one.day}`)]), setOpen(null))} className="h-9 rounded-full bg-page px-3.5 text-[14px] font-semibold text-loss">
+                    Stop repeating
+                  </button>
+                </div>
               )}
             </div>
           );
@@ -455,9 +476,24 @@ function ComingUp({ money, today, onConfirm }: { money: AppMoney; today: string;
  * The savings goal (idea, 17 Dec): the share of what comes in he means to keep, against what he keeps at this pace by
  * the month's end; keeping it pays Finance at the end of the month, so Finance rewards results, not only logging.
  */
-function Goal({ money, today, daysInMonth }: { money: AppMoney; today: string; daysInMonth: number }) {
+function Goal({ money, today, daysInMonth, onEdit }: { money: AppMoney; today: string; daysInMonth: number; onEdit: () => void }) {
   const came = money.income?.month ?? 0;
-  if (!money.goal || came <= 0) return null;
+  if (!money.income) return null;
+  if (!money.goal || came <= 0)
+    return (
+      <section aria-label="Savings goal">
+        <button type="button" onClick={() => (haptic("select"), onEdit())} className={`${CARD} flex w-full items-center gap-3.5 px-[18px] py-3.5 text-left`}>
+          <span className="grid size-10 shrink-0 place-items-center rounded-full bg-gain/12 text-gain">
+            <Glyph name="target" size={20} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15.5px] font-semibold">{money.goal ? `Keep ${Math.round(money.goal.keep * 100)}% of income` : "Set a savings goal"}</span>
+            <span className="block text-[13px] text-secondary">{money.goal ? "It counts once something comes in this month" : `Keep a share of what comes in: +${GOAL_POINTS} Finance at the month's end`}</span>
+          </span>
+          <span className="shrink-0 text-[15px] font-medium text-primary">{money.goal ? "Edit" : "Set"}</span>
+        </button>
+      </section>
+    );
   const dayOfMonth = Number(today.slice(8, 10));
   const projected = Math.round(((money.month / Math.max(1, dayOfMonth)) * daysInMonth) / 10_000) * 10_000;
   const keep = Math.max(0, (came - projected) / came);
@@ -467,7 +503,7 @@ function Goal({ money, today, daysInMonth }: { money: AppMoney; today: string; d
   return (
     <section aria-label="Savings goal">
       <SectionTitle title="Savings goal">
-        <button type="button" className="min-h-9 text-[15px] font-medium text-primary">
+        <button type="button" onClick={() => (haptic("select"), onEdit())} className="min-h-9 text-[15px] font-medium text-primary">
           Edit
         </button>
       </SectionTitle>
@@ -821,10 +857,11 @@ function LogSheet({
   entry?: Entry;
   earnedAtFirst: boolean;
   onClose: () => void;
-  onSave: (earned: boolean, payload: { amount: number; group: string; note: string | null; day: string }) => void;
+  onSave: (earned: boolean, payload: { amount: number; group: string; note: string | null; day: string; repeat?: boolean }) => void;
   onDelete?: () => void;
 }) {
   const today = localDate(now);
+  const [repeat, setRepeat] = useState(false);
   const [earned, setEarned] = useState(entry?.earned ?? earnedAtFirst);
   const [digits, setDigits] = useState(entry ? String(entry.amount) : "");
   const [group, setGroup] = useState(entry?.group ?? "");
@@ -847,7 +884,9 @@ function LogSheet({
   const save = () => {
     if (!ready) return;
     haptic("success");
-    onSave(earned, { amount: value, group, note: note.trim() || null, day });
+    // A line that repeats keeps its words (the category's or source's name when he gave none), so next month's is known.
+    const words = note.trim() || (repeat ? label(group) : "");
+    onSave(earned, { amount: value, group, note: words || null, day, ...(repeat ? { repeat: true } : {}) });
     onClose();
   };
   return (
@@ -921,7 +960,21 @@ function LogSheet({
           </button>
         </div>
 
-        <div className="mt-3 grid grid-cols-3 gap-2">
+        {!entry && (
+          <button type="button" role="switch" aria-checked={repeat} onClick={() => (haptic("select"), setRepeat(!repeat))} className="mt-2 flex h-10 w-full items-center gap-2.5 rounded-[12px] px-1 text-left">
+            <span className={repeat ? "text-primary" : "text-secondary"}>
+              <Glyph name="repeat" size={18} width={2} />
+            </span>
+            <span className="flex-1 text-[14.5px]">
+              Repeats monthly{repeat && <span className="text-secondary"> · on the {ordinal(Number(day.slice(8, 10)))}</span>}
+            </span>
+            <span className={`relative h-[26px] w-[44px] shrink-0 rounded-full transition-colors ${repeat ? "bg-gain" : "bg-[color-mix(in_srgb,var(--secondary)_28%,transparent)]"}`} aria-hidden>
+              <span className={`absolute top-[2px] size-[22px] rounded-full bg-white shadow transition-[left] ${repeat ? "left-[20px]" : "left-[2px]"}`} />
+            </span>
+          </button>
+        )}
+
+        <div className="mt-2 grid grid-cols-3 gap-2">
           {["1", "2", "3", "4", "5", "6", "7", "8", "9", "000", "0", "back"].map((key) => (
             <button key={key} type="button" onClick={() => press(key)} aria-label={key === "back" ? "Delete a digit" : key} className="grid h-[50px] place-items-center rounded-[16px] bg-page text-[24px] font-medium tabular-nums transition-transform active:scale-[0.95] active:bg-[color-mix(in_srgb,var(--secondary)_20%,var(--page))]">
               {key === "back" ? <Glyph name="back" size={24} width={1.8} /> : key}
@@ -999,6 +1052,56 @@ function BudgetSheet({ money, onClose, onSave }: { money: AppMoney; onClose: () 
           <p className={`px-4 pt-2 pb-2 text-[13px] ${month && sum > month ? "text-loss" : "text-secondary"}`}>{month ? (sum > month ? `The limits add up to ${amount(sum)}, more than the budget.` : `${amount(month - sum)} not given to a category.`) : "Set the month's budget first."}</p>
         </div>
       </form>
+    </div>
+  );
+}
+
+/** "1st", "2nd", "17th": a day of the month. */
+const ordinal = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`;
+
+/** The savings goal (idea 8): the share of what comes in to keep by the month's end, with where this month is heading. */
+function GoalSheet({ money, today, daysInMonth, onClose, onSave }: { money: AppMoney; today: string; daysInMonth: number; onClose: () => void; onSave: (keep: number | null) => void }) {
+  const [keep, setKeep] = useState<number | null>(money.goal?.keep ?? 0.3);
+  useEffect(() => pushBack(onClose), [onClose]);
+  const came = money.income?.month ?? 0;
+  const projected = (money.month / Math.max(1, Number(today.slice(8, 10)))) * daysInMonth;
+  const pace = came > 0 ? Math.max(0, Math.round(((came - projected) / came) * 100)) : null;
+  return (
+    <div className="fade-in fixed inset-0 z-40 flex items-end justify-center bg-black/30 md:items-center" onClick={onClose}>
+      <div role="dialog" aria-label="Savings goal" onClick={(event) => event.stopPropagation()} className="sheet-up safe-bottom w-full max-w-md rounded-t-[32px] bg-background px-4 pt-2 pb-5 shadow-[0_-12px_40px_rgb(0_0_0/0.14)] md:rounded-[32px]">
+        <div className="mx-auto mb-1.5 h-[5px] w-9 rounded-full bg-black/15" aria-hidden />
+        <div className="flex items-center justify-between">
+          <button type="button" onClick={onClose} className="min-h-11 w-[72px] px-1 text-left text-[16px] text-primary">
+            Cancel
+          </button>
+          <h2 className="text-[17px] font-semibold">Savings goal</h2>
+          <button type="button" onClick={() => (haptic("success"), onSave(keep), onClose())} className="min-h-11 w-[72px] px-1 text-right text-[16px] font-semibold text-primary">
+            Save
+          </button>
+        </div>
+        <div className="mt-4 flex flex-col items-center text-center">
+          <span className="grid size-14 place-items-center rounded-full bg-gain/12 text-gain">
+            <Glyph name="target" size={28} />
+          </span>
+          <p className="mt-3 text-[28px] leading-8 font-bold tracking-[-0.5px]">{keep ? `Keep ${Math.round(keep * 100)}%` : "No goal"}</p>
+          <p className="mt-1 max-w-[300px] text-[14px] text-secondary">
+            {keep ? `of what comes in each month. Kept by the month's end: +${GOAL_POINTS} Finance.` : "Finance counts your logging only."}
+            {keep && pace !== null && ` This month's pace: ${pace}%.`}
+          </p>
+        </div>
+        <div className="mt-5 grid grid-cols-5 gap-2">
+          {GOAL_KEEPS.map((share) => (
+            <button key={share} type="button" aria-pressed={keep === share} onClick={() => (haptic("select"), setKeep(share))} className={`h-12 rounded-[14px] text-[16px] font-semibold tabular-nums ${keep === share ? "bg-gain text-white" : "bg-page"}`}>
+              {Math.round(share * 100)}%
+            </button>
+          ))}
+        </div>
+        {money.goal && (
+          <button type="button" onClick={() => (haptic("select"), setKeep(null))} className={`mt-3 h-11 w-full rounded-[14px] text-[15px] font-semibold ${keep === null ? "bg-ink text-background" : "text-loss"}`}>
+            No goal
+          </button>
+        )}
+      </div>
     </div>
   );
 }
