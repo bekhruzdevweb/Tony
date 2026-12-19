@@ -6,10 +6,11 @@ import { isAlive, LAYER_TITLES, normalNote, type MemoryLayer } from "@/lib/memor
 import type { Task } from "@/lib/tasks";
 import { formatDue, formatLongDate, formatTime } from "@/lib/time";
 import { Empty, Icon, Section, TaskRow, isOpen } from "./ui";
+import { Learned } from "./learned";
 import { pushBack, tonyFetch, webApp } from "./telegram";
 import type { Tony } from "./use-tony";
 
-type View = { name: "menu" } | { name: "project"; id: number } | { name: "settings" } | { name: "plans" };
+type View = { name: "menu" } | { name: "project"; id: number } | { name: "settings" } | { name: "plans" } | { name: "learned" };
 export type Theme = "system" | "light" | "dark";
 
 const COLORS = ["#5B8BFF", "#7A5CFF", "#34C759", "#FF9F0A", "#FF5A5F", "#64748B"];
@@ -44,17 +45,19 @@ export function Menu(props: {
   onToggle: (task: Task) => void;
   /** Phones: the Inbox, Habits and Filters open from here (wide screens have them in the sidebar). */
   onGo?: (tab: "inbox" | "habits" | "filters") => void;
+  /** Opened straight on a page (Telegram's "📘 What Tony learned"). */
+  initialView?: "learned";
 }) {
-  const { tony, now, theme, onTheme, onClose, onOpen, onToggle, onGo } = props;
+  const { tony, now, theme, onTheme, onClose, onOpen, onToggle, onGo, initialView } = props;
   const { state, act } = tony;
-  const [view, setView] = useState<View>({ name: "menu" });
+  const [view, setView] = useState<View>(initialView === "learned" ? { name: "learned" } : { name: "menu" });
   // Telegram's Back button: out of a sub-page first, then out of the menu.
   const inSubPage = view.name !== "menu";
   useEffect(() => pushBack(() => (inSubPage ? setView({ name: "menu" }) : onClose())), [inSubPage, onClose]);
 
   const open = state.tasks.filter(isOpen);
   const project = view.name === "project" ? state.projects.find((p) => p.id === view.id) : undefined;
-  const heading = view.name === "settings" ? "Settings" : view.name === "plans" ? "Tony's plans" : project ? project.name : "Tony";
+  const heading = view.name === "settings" ? "Settings" : view.name === "plans" ? "Tony's plans" : view.name === "learned" ? "What Tony learned" : project ? project.name : "Tony";
 
   return (
     <div className="fade-in fixed inset-0 z-30 flex justify-center bg-black/40" onClick={onClose}>
@@ -118,6 +121,18 @@ export function Menu(props: {
                   </>
                 )}
                 <li>
+                  <button type="button" onClick={() => setView({ name: "learned" })} className="flex min-h-11 w-full items-center gap-3 px-4 py-2.5 text-left">
+                    <span className="text-[19px]" aria-hidden>
+                      📘
+                    </span>
+                    <span className="flex-1 text-body">What Tony learned</span>
+                    {(state.fixes ?? []).some((fix) => fix.status === "open") && (
+                      <span className="rounded-full bg-p2/15 px-2 py-px text-caption font-medium text-tomorrow">{(state.fixes ?? []).filter((fix) => fix.status === "open").length} to fix</span>
+                    )}
+                    <span className="text-secondary/60">{Icon.chevron}</span>
+                  </button>
+                </li>
+                <li>
                   <button type="button" onClick={() => setView({ name: "plans" })} className="flex min-h-11 w-full items-center gap-3 px-4 py-2.5 text-left">
                     <span className="flex-1 text-body">Plans</span>
                     {state.plans.some((plan) => plan.status === "proposed") && <span className="rounded-full bg-primary/15 px-2 py-px text-caption font-medium text-primary">New</span>}
@@ -139,6 +154,7 @@ export function Menu(props: {
           {view.name === "settings" && <Settings tony={tony} theme={theme} onTheme={onTheme} />}
 
           {view.name === "plans" && <Plans tony={tony} now={now} />}
+          {view.name === "learned" && <Learned tony={tony} />}
         </div>
       </div>
     </div>

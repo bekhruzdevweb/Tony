@@ -1638,6 +1638,13 @@ export function getBot(): Bot | undefined {
     await logEvent("sent_item", { ref, label });
   };
 
+  /** [📘 What Tony learned] or [🛠 Fix list], opening the app's page of lessons and fixes; none without the app's address. */
+  const learnedButton = async (kind: "lesson" | "fix"): Promise<InlineKeyboard | undefined> => {
+    const base = (await getSettings().catch(() => undefined))?.app_url;
+    if (!base?.startsWith("https://")) return undefined;
+    return new InlineKeyboard().webApp(kind === "lesson" ? "📘 What Tony learned" : "🛠 Fix list", `${base.replace(/\/$/, "")}/?open=learned`);
+  };
+
   /** One link as a card: its title, Telegram's preview of the page, and [▶️ Watch in Tony] [YouTube ↗] or [Open ↗]. */
   const sendLinkCard = async (chatId: number, label: string, url: string): Promise<number> => {
     const base = (await getSettings().catch(() => undefined))?.app_url;
@@ -1842,6 +1849,8 @@ export function getBot(): Bot | undefined {
       }
       // Every part ticked: [✓ Mark done] [Not yet], never done without asking.
       if (thought.askComplete) keyboard = completeKeyboard(thought.askComplete.taskId);
+      // His correction kept as a lesson, or put on the fix list (19 Dec): the page where he sees it.
+      if (!keyboard && thought.learned) keyboard = await learnedButton(thought.learned);
       // Something he already did, logged or ticked (19 Dec): [↩ Undo] in plain code.
       if (!keyboard && thought.doneUndo?.length) keyboard = new InlineKeyboard().text("↩ Undo", `lg:u:${thought.doneUndo.slice(0, 3).map((item) => `${item.taskId}.${item.created ? 1 : 0}`).join(",")}`);
       // A day he named without a time: the free slots, best first (⭐), and [✏️ Other time];
@@ -2152,8 +2161,9 @@ export function getBot(): Bot | undefined {
     if (!reaction) return;
     const added = reaction.new_reaction.some((entry) => entry.type === "emoji" && entry.emoji === "👎");
     if (!added) return;
-    const saved = await saveMistake(reaction.message_id).catch(() => false);
-    if (saved) await say(ctx, "Noted as a mistake, sir. I'll learn from that one.", { kind: "error", deleteAfter: new Date(Date.now() + ERROR_MINUTES * 60_000) });
+    const saved = await saveMistake(reaction.message_id, undefined, { source: "thumbs" }).catch(() => false);
+    // Said as it is (19 Dec): on the fix list, nothing "learned" that was not.
+    if (saved) await say(ctx, "On the fix list, sir, with our conversation. Tell me what I got wrong, and I'll put right what I can now.", { keyboard: await learnedButton("fix"), kind: "confirmation", deleteAfter: hoursFromNow(CONFIRMATION_HOURS) });
   });
 
   tasks.on("message:text", async (ctx) => {
@@ -2166,8 +2176,8 @@ export function getBot(): Bot | undefined {
     // "👎" (with a note, if he likes) as a reply to one of Tony's messages: a mistake saved (phase e).
     const repliedTo = ctx.message.reply_to_message;
     if (/^👎/.test(text) && repliedTo?.from?.is_bot) {
-      const saved = await saveMistake(repliedTo.message_id, text.replace(/^👎\s*/, "") || undefined).catch(() => false);
-      return say(ctx, saved ? "Noted as a mistake, sir. I'll learn from that one." : "I could not save that, sir.", { kind: "error", deleteAfter: new Date(Date.now() + ERROR_MINUTES * 60_000) });
+      const saved = await saveMistake(repliedTo.message_id, text.replace(/^👎\s*/, "") || undefined, { source: "thumbs" }).catch(() => false);
+      return say(ctx, saved ? "On the fix list, sir, with your note and our conversation." : "I could not save that, sir.", saved ? { keyboard: await learnedButton("fix"), kind: "confirmation", deleteAfter: hoursFromNow(CONFIRMATION_HOURS) } : { kind: "error", deleteAfter: new Date(Date.now() + ERROR_MINUTES * 60_000) });
     }
     // A forwarded post is material to read, not something he typed.
     if (ctx.message.forward_origin) return shareItem(ctx);

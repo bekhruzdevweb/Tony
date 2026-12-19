@@ -13,6 +13,7 @@ import { weekGoals } from "./week-goals";
 import { currentCycle } from "./cycle";
 import { gameForApp, moneyForApp } from "./game";
 import { planForApp } from "./week-plan";
+import { fixList } from "./mistakes";
 
 const clock = (value: string) => value.slice(0, 5);
 
@@ -38,6 +39,8 @@ export async function loadAppState(now = new Date()): Promise<AppState> {
   const shown = [...(open.data as Task[]), ...(closed.data as Task[])];
   // Attachments are a nicety: if they cannot be read, the tasks still load.
   const media = await mediaForApp(shown.map((task) => task.id), now).catch((error) => (console.error("App media failed:", error), []));
+  // So is the fix list (19 Dec): empty until there is one.
+  const fixes = await fixList();
   const parts = await subtasksFor(shown.map((task) => task.id));
   // Habits and plans' progress are a nicety too: without them the tasks still load.
   const [habits, progress, goals, cycle, game, money, weekPlan] = await Promise.all([
@@ -88,6 +91,7 @@ export async function loadAppState(now = new Date()): Promise<AppState> {
     weekPlan,
     projects: projects.data as AppProject[],
     memory: memory.data as AppMemory[],
+    fixes,
     // A card (phase 5) rides on Tony's message; his own shows it was a voice note.
     messages: (messages.data as (AppMessage & { card?: AppMessage["card"] | null; voice_seconds?: number | null })[]).reverse().map(({ card, voice_seconds, ...message }) => ({
       ...message,

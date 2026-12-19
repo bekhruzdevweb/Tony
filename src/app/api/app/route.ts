@@ -24,6 +24,7 @@ import { habitFor, isHabit, streakLine } from "@/lib/habits";
 import { finishTask } from "@/lib/recurrence";
 import { addRepeat, changeRepeat, deleteLine, logExpense, logIncome, revokeDone, setBudget, setGoal, updateLine } from "@/lib/game";
 import type { Task } from "@/lib/tasks";
+import { setFixStatus } from "@/lib/mistakes";
 
 // Chat goes through the AI model, which can take a few seconds.
 export const maxDuration = 60;
@@ -69,6 +70,30 @@ export async function POST(request: Request) {
         // The game (Tony 2.0): a tick shows what it earned; an untick takes it back.
         else if (body.action === "complete_task" && typeof result.points === "string") reply = `Done, sir. ${result.points}.`;
         else if (body.action === "update_task" && (body.status === "todo" || body.status === "inbox") && Number.isFinite(Number(body.id))) await revokeDone(Number(body.id));
+        break;
+      }
+
+      // The fix list (19 Dec): a line marked fixed, or open again. Plain code.
+      case "fix_status": {
+        const id = Number(body.id);
+        if (!Number.isSafeInteger(id) || (body.status !== "open" && body.status !== "fixed")) {
+          problem = "Unknown change";
+          break;
+        }
+        const done = await setFixStatus(id, body.status);
+        if (!done.ok) problem = done.error;
+        break;
+      }
+
+      // A rule he teaches Tony from the app ("What Tony learned"): kept as a lesson, as his corrections are.
+      case "lesson_add": {
+        const text = typeof body.text === "string" ? body.text.trim().replace(/^lesson:\s*/i, "").slice(0, 280) : "";
+        if (!text) {
+          problem = "Write the rule first.";
+          break;
+        }
+        const result = await runTool("remember", { fact: `Lesson: ${text}`, layer: "always" });
+        if (!result.ok) problem = result.error;
         break;
       }
 

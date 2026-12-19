@@ -416,6 +416,22 @@ export function statedByHim(fact: string, hisWords: string): boolean {
   return wanted.filter((stem) => his.has(stem)).length / wanted.length >= 0.6;
 }
 
+/** A lesson from his correction shares at least one real word with what he said ("lesson" itself does not count). */
+export function echoesHim(fact: string, hisWords: string): boolean {
+  const his = new Set(factStems(hisWords));
+  return factStems(fact.replace(/^lesson:\s*/i, "")).some((stem) => his.has(stem));
+}
+
+/** A promise to learn or do better ("I'll learn from that", "it won't happen again", "I'll keep it in mind"). */
+export function promisesToLearn(sentence: string): boolean {
+  return /\b(i'?ll|i will|i'm going to)\s+(learn|remember (that|this|it)|keep (that|this|it) in mind|do better|be more careful|make sure)\b|\bwon'?t happen again\b|\blesson learned\b|\bnoted for next time\b/i.test(sentence.replace(/[*_`’]/g, (c) => (c === "’" ? "'" : "")));
+}
+
+/** The reply without its promises to learn, when nothing was kept to learn from. */
+export function withoutPromises(reply: string): string {
+  return filterSentences(reply, (sentence) => !promisesToLearn(sentence));
+}
+
 // ── 10. Nothing about Tony's machinery ─────────────────────────────────
 
 const INTERNAL = [

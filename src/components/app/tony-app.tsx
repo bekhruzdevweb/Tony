@@ -99,13 +99,15 @@ const readTheme = (): Theme => {
   return saved === "dark" || saved === "system" ? saved : "light";
 };
 
-export function TonyApp({ initial, initialTab, initialPlan, initialWatch }: { initial: AppState; initialTab?: string; initialPlan?: string; initialWatch?: string }) {
+export function TonyApp({ initial, initialTab, initialPlan, initialWatch, initialOpen }: { initial: AppState; initialTab?: string; initialPlan?: string; initialWatch?: string; initialOpen?: string }) {
   const tony = useTony(initial);
   const { state, act, say, toast, signedOut } = tony;
   // "?tab=week" (the Sunday invitation's button) opens the Week tab; any of the five can be opened so.
   const [tab, setTab] = useState<Tab>(isMain(initialTab) ? initialTab : "today");
   const [sheet, setSheet] = useState<SheetTarget | null>(null);
-  const [menu, setMenu] = useState(false);
+  // Opened from Telegram's "📘 What Tony learned" or "🛠 Fix list" (19 Dec): the menu, on that page.
+  const [menu, setMenu] = useState(initialOpen === "learned");
+  const [menuView, setMenuView] = useState<"learned" | undefined>(initialOpen === "learned" ? "learned" : undefined);
   const sidebarHidden = useSyncExternalStore(subscribeSidebar, readSidebarHidden, () => false);
   const setSidebarHidden = (hidden: boolean) => {
     localStorage.setItem("tony-sidebar", hidden ? "hidden" : "shown");
@@ -183,15 +185,16 @@ export function TonyApp({ initial, initialTab, initialPlan, initialWatch }: { in
   // Opened from Telegram's "▶️ Watch in Tony" (19 Dec): the video plays in a sheet over the app.
   const [watching, setWatching] = useState<string | null>(() => (initialWatch && /^https:\/\//.test(initialWatch) && youtubeId(initialWatch) ? initialWatch : null));
   useEffect(() => {
-    if (!initialWatch) return;
+    if (!initialWatch && !initialOpen) return;
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete("watch");
+      url.searchParams.delete("open");
       window.history.replaceState(null, "", url);
     } catch {
       // The address keeps it; nothing else depends on it.
     }
-  }, [initialWatch]);
+  }, [initialWatch, initialOpen]);
   useEffect(() => (watching ? pushBack(() => setWatching(null)) : undefined), [watching]);
 
   // Opened from Telegram's "Pick tomorrow's Big 3" (17 Dec: it opened the website): the mini app, straight into
@@ -423,10 +426,11 @@ export function TonyApp({ initial, initialTab, initialPlan, initialWatch }: { in
           now={now}
           theme={theme}
           onTheme={changeTheme}
-          onClose={() => setMenu(false)}
+          onClose={() => (setMenu(false), setMenuView(undefined))}
           onOpen={(task) => setSheet({ task })}
           onToggle={toggle}
-          onGo={(next) => (setMenu(false), setTab(next))}
+          onGo={(next) => (setMenu(false), setMenuView(undefined), setTab(next))}
+          initialView={menuView}
         />
       )}
 

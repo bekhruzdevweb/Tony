@@ -228,11 +228,16 @@ export type AppMoney = {
   };
 };
 
+/** A line of the fix list (19 Dec): a mistake in Tony's code, open until a fix ships. */
+export type AppFix = { id: number; summary: string; his: string | null; tony: string | null; at: string; status: "open" | "fixed"; fixedAt: string | null };
+
 export type AppState = {
   now: string;
   tasks: Task[];
   projects: AppProject[];
   memory: AppMemory[];
+  /** The fix list: open mistakes first, then the last few fixed. */
+  fixes?: AppFix[];
   messages: AppMessage[];
   plans: AppPlan[];
   media: AppMedia[];

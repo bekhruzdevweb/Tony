@@ -17,7 +17,7 @@ import { itemLabel, type LibraryItem } from "../library-rules";
 import { addRule, deleteRule, fireRule } from "../rules";
 import { isFreeTimeRequest } from "../smart-rules";
 import { dayFromText, estimateMinutes } from "../schedule";
-import { givenTimes, heldToGivenTime, hisTitle, mergeNotes, nightTomorrow, ownWords, statedByHim, type GivenTime } from "./reliability";
+import { echoesHim, givenTimes, heldToGivenTime, hisTitle, mergeNotes, nightTomorrow, ownWords, statedByHim, type GivenTime } from "./reliability";
 import { checkInDays, checkInTime, ROUTINE_FIELDS } from "../routine-rules";
 import { getRoutine, recordSample, setAutoKinds, setRoutineField } from "../routine";
 import { isNight, localDate, minuteOfDay } from "../time";
@@ -29,6 +29,7 @@ import { flowAction, startFlow } from "../week-plan";
 import { clearBig3, setBig3 } from "../big3";
 import { prayerNamed } from "../prayer-rules";
 import { plannedMatch } from "../logged-rules";
+import { saveMistake } from "../mistakes";
 import { addSubtasks, allDone, findSubtask, progress, removeSubtask, setSubtaskDone, subtasksFor } from "../subtasks";
 import { normalTag, normalTags, prefixTag, tagsFor } from "../tags";
 import { namesDay } from "./checks";
@@ -310,6 +311,13 @@ export const TOOLS: ToolDefinition[] = [
     "He wants something he just did taken back: a tap or a change made by mistake (\"I misclicked\", \"I ticked those by accident\", \"wrong button\", \"bring it back, I didn't finish it\"), in any language. Tony shows his last changes, newest first, each with ↩: one tap puts that one back. Your reply: a few words, e.g. \"No problem, sir. Tap ↩ on each one to bring it back.\" Never tell him to type a command, and never reopen a finished task yourself.",
     { reply },
     [],
+  ),
+  // 19 Dec ("he's not listening ... he's not acting like you and trying to fix"): what Tony cannot change itself.
+  tool(
+    "report_mistake",
+    "He says something went wrong that is in Tony's code, so your tools cannot change it: what Tony does by itself (reminders and their times, the chat's tidying, points and levels, briefs and polls, buttons, the app's screens), or something you keep getting wrong however you try. summary: one line in his words, what went wrong. Tony keeps it, with this conversation, on the fix list for the next update. Never for what you can fix now with your tools: fix that, and keep the lesson with remember.",
+    { summary: { type: "string", description: "One line in his words: what went wrong" }, reply },
+    ["summary"],
   ),
   // His spending (Tony 2.0): logged in so'm, by category; it feeds Finance in the game.
   tool(
@@ -828,7 +836,8 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       const layer = given ?? "always";
       const goal = args.goal === true;
       // Only what he said himself: never Tony's own replies, never a guess ("Khiva area" for Khanqa).
-      if (fact && his !== undefined && !statedByHim(fact, his)) {
+      // A lesson is the rule his correction gives, in Tony's words: it needs only to come from what he said.
+      if (fact && his !== undefined && !(/^lesson:/i.test(fact) ? echoesHim(fact, his) : statedByHim(fact, his))) {
         return fail("Only remember what he said himself, in his own words: most of this fact is not in his messages. Leave it out, or use his words.");
       }
       type Kept = { id: number; fact: string; layer: MemoryLayer; mentions: number; goal: boolean };
@@ -1191,6 +1200,13 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
     }
 
     // His spending (Tony 2.0): "spent 45k on taxi", "how much have I spent this week?".
+    case "report_mistake": {
+      const summary = typeof args.summary === "string" ? args.summary.trim().slice(0, 200) : "";
+      if (!summary) return fail("summary is required: one line in his words");
+      if (!(await saveMistake(undefined, undefined, { summary, source: "words" }))) return fail("the fix list could not be saved");
+      return { ok: true, reported: true, summary, note: "On the fix list with this conversation, for the next update. Say so in a few words, and that you cannot change your code from the chat. Never promise to learn from it." };
+    }
+
     case "expense": {
       if (args.action === "summary") {
         const spent = await spending(now);
