@@ -58,6 +58,8 @@ export type DoneAction = {
   checkIn?: number;
   /** A habit ticked off: its run, from the log ("🔥 4 days in a row"). */
   streak?: string;
+  /** Something he already did, ticked or logged now: what it earned ("+20 Work · not on your plan, so half"). */
+  earned?: string;
 };
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -99,7 +101,7 @@ export function confirmationFor(actions: DoneAction[], now: Date, said?: string)
   const line = (action: DoneAction) => `${baseLine(action)}${savedMarks(action, action.tool !== "subtask")}`;
   const baseLine = (action: DoneAction) => {
     const title = `**${action.title}**`;
-    if (action.tool === "complete_task" || action.status === "done") return `✓ ${title} done${action.streak ? ` · ${action.streak}` : ""}`;
+    if (action.tool === "complete_task" || action.status === "done") return `✓ ${title} done${action.streak ? ` · ${action.streak}` : ""}${action.earned ? ` · ${action.earned}` : ""}`;
     if (action.status === "dropped") return `✓ ${title} removed`;
     if (action.status === "skipped") return `✓ ${title} skipped`;
     if (action.tool === "subtask" && action.parts) return `☑ ${title}: ${action.parts} parts done`;

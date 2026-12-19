@@ -50,6 +50,8 @@ export async function finishTask(
   task: Task,
   how: "done" | "skipped",
   now = new Date(),
+  /** He did it without it being on his plan, and says so afterwards: it counts half (see game-rules `taskPoints`). */
+  options: { logged?: boolean } = {},
 ): Promise<{ next?: Date; nextLabel?: string; xp?: Xp }> {
   const db = requireDb();
   const next = nextOccurrence(task, now);
@@ -64,7 +66,7 @@ export async function finishTask(
     const { error } = await db.from("tasks").update(patch).eq("id", task.id);
     if (error) throw new Error(`finishTask: ${error.message}`);
     // The game (Tony 2.0): points for it, or what a skip costs, worked out from the task as it was.
-    const xp = await onFinish(task, how, now);
+    const xp = await onFinish(task, how, now, options);
     return xp ? { xp } : {};
   }
 
@@ -74,6 +76,6 @@ export async function finishTask(
     .eq("id", task.id);
   if (error) throw new Error(`finishTask: ${error.message}`);
   await scheduleReminder(task.id, next);
-  const xp = await onFinish(task, how, now);
+  const xp = await onFinish(task, how, now, options);
   return { next, nextLabel: formatDue(next, now), ...(xp ? { xp } : {}) };
 }

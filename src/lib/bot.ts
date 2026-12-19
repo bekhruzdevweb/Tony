@@ -44,7 +44,7 @@ import { askedToSend, asksForMedia, pointsAtMedia, loadMedia, mediaCaption, medi
 import { logMessage } from "./messages";
 import { handlePollAnswer } from "./polls";
 import { finishTask } from "./recurrence";
-import { deleteLine, logMoneyLine, moneyLogged, redrawNightReport, sendLevel, tapSleep, updateLine } from "./game";
+import { deleteLine, logMoneyLine, moneyLogged, redrawNightReport, revokeDone, sendLevel, tapSleep, updateLine } from "./game";
 import { EXPENSE_CATEGORIES, EXPENSE_NAMES, INCOME_NAMES, INCOME_SOURCES, moneyLine } from "./game-rules";
 import { applyPlan, buildPlan, dismissPlan, loadPlan, notePlanMessage, planView, removePlanItem, shiftPlanItem } from "./planner";
 import { parseAction } from "./reminder-messages";
@@ -461,6 +461,33 @@ export function getBot(): Bot | undefined {
     const tappedText = tapped && "text" in tapped && tapped.text ? tapped.text : tapped && "caption" in tapped && tapped.caption ? tapped.caption : undefined;
     // What the message said before any outcome was written into it, safe to send back as HTML.
     const base = tappedText === undefined ? undefined : emphasise(tappedText.split(OUTCOME_MARK)[0]);
+
+    // ↩ Undo under "I finished my lesson" (19 Dec, "lg:u:<task>.<1 logged | 0 ticked>,…"): a task logged as done is
+    // removed with its points; a task of his list that was ticked goes back on it. Plain code, never the AI.
+    if (payload.startsWith("lg:u:")) {
+      const items = payload.slice(5).split(",").map((item) => item.split(".")).map(([id, created]) => ({ id: Number(id), created: created === "1" }));
+      const names: string[] = [];
+      let ok = true;
+      for (const item of items.filter((entry) => Number.isFinite(entry.id))) {
+        try {
+          const found = await requireDb().from("tasks").select("id, title, status").eq("id", item.id).maybeSingle();
+          const task = found.data as { id: number; title: string; status: string } | null;
+          if (!task) continue;
+          if (item.created) {
+            const { error } = await requireDb().from("tasks").update({ status: "dropped" }).eq("id", task.id);
+            if (error) throw new Error(error.message);
+            await revokeDone(task.id);
+          } else if (task.status === "done") await toggleFromBoard(task.id);
+          names.push(task.title);
+        } catch (error) {
+          console.error("Undo of a logged task failed:", error);
+          ok = false;
+        }
+      }
+      await ctx.answerCallbackQuery(ok ? "Undone, sir." : "That did not go through, sir.").catch(() => undefined);
+      if (ok && chatId !== undefined && tapped) await editMarkdown(bot, chatId, tapped.message_id, `↩ Undone: ${names.map((name) => `**${name}**`).join(", ") || "nothing to take back"}`).catch(() => undefined);
+      return;
+    }
 
     // A line of money logged from one message ("m:u|c|s:e|i:<id>[:<category>]"): Undo, or another category or source.
     // Plain code: taps never go through the AI.
@@ -1800,6 +1827,8 @@ export function getBot(): Bot | undefined {
       }
       // Every part ticked: [✓ Mark done] [Not yet], never done without asking.
       if (thought.askComplete) keyboard = completeKeyboard(thought.askComplete.taskId);
+      // Something he already did, logged or ticked (19 Dec): [↩ Undo] in plain code.
+      if (!keyboard && thought.doneUndo?.length) keyboard = new InlineKeyboard().text("↩ Undo", `lg:u:${thought.doneUndo.slice(0, 3).map((item) => `${item.taskId}.${item.created ? 1 : 0}`).join(",")}`);
       // A day he named without a time: the free slots, best first (⭐), and [✏️ Other time];
       // [✏️ Change] under Tony's own pick; [✂️ Split …] for a long task with no gap for it.
       const slot = thought.slot;

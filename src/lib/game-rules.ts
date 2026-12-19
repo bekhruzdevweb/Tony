@@ -207,12 +207,16 @@ export const priorityFactor = (priority: number | null | undefined) => (priority
 /** Days in a row in a category: ×1.1 from 3, ×1.25 from 7, ×1.5 from 21. */
 export const streakFactor = (days: number) => (days >= 21 ? 1.5 : days >= 7 ? 1.25 : days >= 3 ? 1.1 : 1);
 
-/** What a task is worth: its length and priority, a streak's bonus, half when done on a later day, little when added just now. */
-export function taskPoints(input: { minutes?: number | null; anytime?: boolean | null; priority?: number | null; lateDays?: number; streak?: number; quick?: boolean }): number {
+/**
+ * What a task is worth: its length and priority, a streak's bonus, half when done on a later day, little when added
+ * just now. Something he did that was never on his plan and tells Tony about afterwards ("I finished my lesson",
+ * 19 Dec) is `logged`: half, never cut to the quick cap, so planning ahead still pays more.
+ */
+export function taskPoints(input: { minutes?: number | null; anytime?: boolean | null; priority?: number | null; lateDays?: number; streak?: number; quick?: boolean; logged?: boolean }): number {
   let points = basePoints(input.minutes, input.anytime) * priorityFactor(input.priority) * streakFactor(input.streak ?? 0);
-  if ((input.lateDays ?? 0) > 0) points /= 2;
+  if ((input.lateDays ?? 0) > 0 || input.logged) points /= 2;
   const rounded = Math.round(points);
-  return input.quick ? Math.min(rounded, QUICK_CAP) : rounded;
+  return input.quick && !input.logged ? Math.min(rounded, QUICK_CAP) : rounded;
 }
 
 /** What a task would have earned: lost in full when it is missed or skipped. */

@@ -227,9 +227,9 @@ export function isCapture(text: string): boolean {
 export function claimsAction(reply: string): boolean {
   const plain = reply.replace(/[*_`]/g, "");
   return (
-    /^\s*(done|saved|noted|added|moved|removed|dropped|corrected|updated|scheduled|rescheduled|set|marked|remembered|cancelled|deleted)\b[,.!:]/im.test(plain) ||
-    /\b(i('ve| have)?|i'll) (set|saved|added|moved|scheduled|rescheduled|marked|removed|dropped|updated|corrected|created|put|noted|attached|cancelled|deleted|remembered)\b/i.test(plain) ||
-    /\b(is|are|was|were|now|been) (set|saved|scheduled|rescheduled|moved|marked( as)? (done|complete)|added|removed|dropped|updated|cancelled|deleted)\b/i.test(plain) ||
+    /^\s*(done|saved|noted|added|moved|removed|dropped|corrected|updated|scheduled|rescheduled|set|marked|remembered|cancelled|deleted|logged|recorded|ticked)\b[,.!:]/im.test(plain) ||
+    /\b(i('ve| have)?|i'll) (set|saved|added|moved|scheduled|rescheduled|marked|removed|dropped|updated|corrected|created|put|noted|attached|cancelled|deleted|remembered|logged|recorded|ticked|tracked)\b/i.test(plain) ||
+    /\b(is|are|was|were|now|been) (set|saved|scheduled|rescheduled|moved|marked( as)? (done|complete)|added|removed|dropped|updated|cancelled|deleted|logged|recorded|ticked( off)?)\b/i.test(plain) ||
     /\breminder (is )?set\b|\bset for (today|tomorrow|\d)|\b(now|also) (notes?|carr(y|ies))\b/i.test(plain)
   );
 }
@@ -237,6 +237,27 @@ export function claimsAction(reply: string): boolean {
 /** The reply without its sentences that claim an action; its lines and lists stay as they were. */
 export function withoutClaims(reply: string): string {
   return filterSentences(reply, (sentence) => !claimsAction(sentence));
+}
+
+/**
+ * A sentence that says money was written down ("Logged 1,200,000 so'm", "your income is recorded", "Noted, sir:
+ * +300k from Aziz"): true only with both a write word and money in it.
+ */
+export function claimsMoney(sentence: string): boolean {
+  const plain = sentence.replace(/[*_`]/g, "");
+  const verb = "logged|recorded|saved|added|noted|tracked";
+  // Tony's own claim, now: "Logged …", "I've logged …", "… is recorded"; not "you've logged 1.2m this month".
+  const writes =
+    new RegExp(`^\\s*(✅|💰|✓)?\\s*(${verb})\\b`, "im").test(plain) ||
+    new RegExp(`\\b(i('ve| have)?|i'll) (${verb})\\b`, "i").test(plain) ||
+    new RegExp(`\\b(is|are|was|were|has been|have been) (${verb})\\b`, "i").test(plain);
+  const money = /so['’]?m\b|\bsum\b|\bincome\b|\bexpenses?\b|\bsalary\b|💰|[+−-]?\d[\d,. ]*\s?(k|m|mln|million|ming|млн)\b/i.test(plain);
+  return writes && money;
+}
+
+/** The reply without its sentences that claim money was logged. */
+export function withoutMoneyClaims(reply: string): string {
+  return filterSentences(reply, (sentence) => !claimsMoney(sentence));
 }
 
 /** Which of the fields a tool meant to write did not end up stored. */

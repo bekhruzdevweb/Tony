@@ -179,16 +179,17 @@ async function earnedToday(category: Category, day: string): Promise<number> {
 }
 
 /** A finished task's points (and the main priority's bonus), once per occurrence. */
-async function doneAward(task: Task, now: Date): Promise<Xp | undefined> {
+async function doneAward(task: Task, now: Date, logged = false): Promise<Xp | undefined> {
   const today = localDate(now);
   const dueDay = task.due_at ? localDate(new Date(task.due_at)) : today;
   const category = await categoryFor(task);
   const lateDays = Math.max(0, R.daysBetween(dueDay, today));
   const quick = now.getTime() - new Date(task.created_at).getTime() < R.QUICK_MINUTES * 60_000;
   const streak = R.streakDays(await activeDays(category, today), today);
-  const raw = R.taskPoints({ minutes: task.duration_minutes, anytime: task.anytime, priority: task.priority, lateDays, streak, quick });
+  const raw = R.taskPoints({ minutes: task.duration_minutes, anytime: task.anytime, priority: task.priority, lateDays, streak, quick, logged });
   const points = R.capped(raw, await earnedToday(category, today));
-  const counted = await award({ key: `done:${task.id}:${dueDay}`, day: today, category, points, reason: lateDays > 0 ? `${task.title} (late)` : task.title, taskId: task.id });
+  const reason = logged ? `${task.title} (done, not planned)` : lateDays > 0 ? `${task.title} (late)` : task.title;
+  const counted = await award({ key: `done:${task.id}:${dueDay}`, day: today, category, points, reason, taskId: task.id });
   if (!counted) return undefined;
   if (task.main_priority) await award({ key: `main:${task.id}:${today}`, day: today, category: "discipline", points: R.POINTS.main, reason: `Main priority done: ${task.title}`, taskId: task.id });
   return { points, category, label: R.pointsLabel(points, category) };
@@ -198,13 +199,13 @@ async function doneAward(task: Task, now: Date): Promise<Xp | undefined> {
  * Done or Skip, from any path (a button, his words, the app): called by finishTask with the task as it was. A skip
  * costs what the task would have earned, but nothing from Discipline. Never throws.
  */
-export async function onFinish(task: Task, how: "done" | "skipped", now = new Date()): Promise<Xp | undefined> {
+export async function onFinish(task: Task, how: "done" | "skipped", now = new Date(), options: { logged?: boolean } = {}): Promise<Xp | undefined> {
   try {
     if (task.status === "draft") return undefined;
     const state = await gameState();
     if (!state || localDate(now) < state.start) return undefined;
     if (isPrayer(task)) return how === "done" ? await prayed(task, state, now) : undefined;
-    if (how === "done") return await doneAward(task, now);
+    if (how === "done") return await doneAward(task, now, options.logged);
     const dueDay = task.due_at ? localDate(new Date(task.due_at)) : localDate(now);
     // From before the game, or already counted as missed: skipping it now loses nothing more.
     if (task.due_at && new Date(task.due_at).getTime() < new Date(state.started_at).getTime()) return undefined;

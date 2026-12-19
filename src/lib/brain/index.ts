@@ -1,6 +1,7 @@
 import "server-only";
 import { dayFromText } from "../schedule";
 import { progress, subtasksFor } from "../subtasks";
+import { EXPENSE_NAMES, INCOME_NAMES } from "../game-rules";
 import { clashGroupSentence, clashesWith, confirmationFor, freeOptions, latestMessage, needsDeepModel, recentReminderNote, savedMarks, type DoneAction, type Touch } from "./checks";
 import { env } from "../env";
 import { formatTime, formatWhen, localDate, parseLocalDateTime } from "../time";
@@ -25,7 +26,7 @@ import { chat, type ChatMessage } from "./model";
 import { buildSystemPrompt, type MemoryFact, type ProjectRef, type ReminderFact } from "./prompt";
 import { tidyReply } from "./tidy";
 import { shapeReply } from "../reply-shape";
-import { asksForReply, asksForTime, claimsAction, clockTimes, isCapture, keepWords, linksIn, notesToKeep, oneQuestion, receiptOnly, statedByHim, unsaved, wantsThought, withoutClaims, withoutInternals, withoutSendClaims, ownWords } from "./reliability";
+import { asksForReply, asksForTime, claimsAction, claimsMoney, clockTimes, isCapture, keepWords, linksIn, notesToKeep, oneQuestion, receiptOnly, statedByHim, unsaved, wantsThought, withoutClaims, withoutInternals, withoutMoneyClaims, withoutSendClaims, ownWords } from "./reliability";
 import { buildPlan } from "../planner";
 import { decideFor, getRoutine, nearestFreeFor, taskMinutes } from "../routine";
 import { partsOfDay, routineLines } from "../routine-rules";
@@ -194,6 +195,8 @@ export async function think(
   changed?: number[];
   /** Every change was done, dropped or moved, and nothing else happened: its confirmation can go soon. */
   settled?: boolean;
+  /** Something he already did, logged or ticked this turn: [↩ Undo] goes under the reply. */
+  doneUndo?: { taskId: number; created: boolean }[];
   /** The week planning began: the bot shows its card (built in code). */
   talk?: boolean;
   /** The one question the reply asks, last and in bold, and its likely answers (buttons), from shapeReply. */
@@ -281,6 +284,17 @@ export async function think(
   const checkIns = new Map<number, number>();
   // A habit ticked off: its streak, read from the log after the tick ("🔥 4 days in a row").
   const streaks = new Map<number, string>();
+  // Something he already did (19 Dec): what it earned, read from the game ("+20 Work · not on your plan, so half").
+  const earned = new Map<number, string>();
+  // Money written this turn (expense log or income): only then may the words say it was logged.
+  let moneyLogged = false;
+  // His money was read out this turn ("how much did I earn?"): sums in the words are a summary, not a claim.
+  let moneyRead = false;
+  // Done things this turn that Undo can take back: a logged one is removed, a ticked one goes back on the list.
+  const doneUndo: { taskId: number; created: boolean }[] = [];
+  // Money logged this turn, read back from the tool, for the receipt when tasks changed too (the model's own
+  // "Noted, sir: +1.2m" goes with the other claims then).
+  const moneyLines: string[] = [];
   const routineSet: { field: string; value: string | null; on?: boolean }[] = [];
   let proposal: { offerId: number; say: string } | undefined;
   const proposals: { offerId: number; say: string }[] = [];
@@ -390,12 +404,27 @@ export async function think(
           if (checkIn && Number.isFinite(touchedId)) checkIns.set(touchedId, Number(checkIn.days));
           const streak = (outcome as { streak?: unknown }).streak;
           if (typeof streak === "string" && Number.isFinite(touchedId)) streaks.set(touchedId, streak);
+          const logged = (outcome as { logged?: unknown }).logged === true;
+          const ticked = (outcome as { ticked_planned?: unknown }).ticked_planned === true;
+          if (call.function.name === "add_task" && (logged || ticked) && Number.isFinite(touchedId)) {
+            const points = (outcome as { points?: unknown }).points;
+            if (typeof points === "string") earned.set(touchedId, logged ? `${points} · not on your plan, so half` : points);
+            doneUndo.push({ taskId: touchedId, created: logged });
+          }
+          if (call.function.name === "expense") moneyLogged ||= args.action === "log" || args.action === "income";
+          const loggedMoney = (outcome as { logged?: unknown }).logged;
+          if (call.function.name === "expense" && typeof loggedMoney === "string") {
+            const income = args.action === "income";
+            const group = income ? INCOME_NAMES[String(args.source) as keyof typeof INCOME_NAMES] : EXPENSE_NAMES[String(args.category) as keyof typeof EXPENSE_NAMES];
+            moneyLines.push(`${income ? "💰" : "💸"} **${loggedMoney}**${group ? ` · ${group}` : ""}${typeof args.note === "string" && args.note.trim() ? ` · ${args.note.trim()}` : ""}`);
+          }
+          if (call.function.name === "expense" && args.action === "summary") moneyRead = true;
           const told = (outcome as { routine?: { field: string; value: string | null; on?: boolean } }).routine;
           if (call.function.name === "routine" && told) routineSet.push(told);
           if ((outcome as { proposal_id?: unknown }).proposal_id !== undefined) proposals.push({ offerId: Number((outcome as { proposal_id?: unknown }).proposal_id), say: String((outcome as { say?: unknown }).say ?? "") });
           if (TASK_TOOLS.has(call.function.name) && Number.isFinite(touchedId)) {
             const reminderAt = (outcome as { reminder_at?: unknown }).reminder_at;
-            const tool = (name === "library" ? "update_task" : name) as DoneAction["tool"];
+            const tool = (name === "library" ? "update_task" : name === "add_task" && (outcome as { ticked_planned?: unknown }).ticked_planned === true ? "complete_task" : name) as DoneAction["tool"];
             const wrote = (outcome as { wrote?: unknown }).wrote as Record<string, unknown> | undefined;
             // A task added with its parts in the same turn stays an "add".
             if (!(tool === "subtask" && changes.has(touchedId))) {
@@ -517,7 +546,8 @@ export async function think(
   if (changes.size > 0) {
     const db = requireDb();
     // A link he sent with this task, or just before it, goes into its notes; a title that says nothing gets the page's.
-    const added = [...changes].filter(([, change]) => change.tool === "add_task").map(([id]) => id);
+    // Something he already did (logged as done) keeps no quote of his message and takes no media.
+    const added = [...changes].filter(([id, change]) => change.tool === "add_task" && !doneUndo.some((item) => item.taskId === id)).map(([id]) => id);
     if (added.length === 1) {
       const row = ((await db.from("tasks").select().eq("id", added[0]).maybeSingle()).data ?? undefined) as Task | undefined;
       const own = linksIn(text)[0];
@@ -610,6 +640,7 @@ export async function think(
         ...(noteLine(wroteNotes) && statedByHim(noteLine(wroteNotes)!, ownWords(text)) ? { note: noteLine(wroteNotes) } : {}),
         ...(checkIns.has(id) ? { checkIn: checkIns.get(id) } : {}),
         ...(streaks.has(id) ? { streak: streaks.get(id) } : {}),
+        ...(earned.has(id) ? { earned: earned.get(id) } : {}),
       };
     };
 
@@ -719,7 +750,7 @@ export async function think(
         },
       ];
     });
-    const confirmation = done.length ? confirmationFor(done, now, ownWords(text)) : "";
+    const confirmation = [done.length ? confirmationFor(done, now, ownWords(text)) : "", ...moneyLines].filter(Boolean).join("\n");
     // If something failed, the model's own words explain it (never claiming anything); the confirmation shows what did happen.
     // His own words first (kept as he said them, less any claim, wrong time or internals), then the receipt from what is stored.
     const known = [text, confirmation, ...slotLines, context.prayers ?? "", ...context.tasks.map((task) => (task.due_at ? formatTime(new Date(task.due_at)) : ""))].join(" ");
@@ -787,8 +818,10 @@ export async function think(
   // The list with its ↩ buttons goes under these words (the bot adds it); nothing is undone until he taps.
   if (showUndo) reply = (reply && !claimsAction(reply) ? reply : undefined) || "No problem, sir. Tap ↩ on each one to put it back.";
   // Nothing was written, yet the words say it was: those words go.
-  const wroteSomething = changes.size > 0 || saved.length > 0 || remembered.length > 0 || forgotten.length > 0 || routineSet.length > 0 || ruleLines.length > 0 || sendItems.length > 0 || showRules || showUndo || proposal !== undefined || tools.includes("media") || tools.includes("offer_task");
+  const wroteSomething = changes.size > 0 || saved.length > 0 || remembered.length > 0 || forgotten.length > 0 || routineSet.length > 0 || ruleLines.length > 0 || sendItems.length > 0 || showRules || showUndo || proposal !== undefined || moneyLogged || tools.includes("media") || tools.includes("offer_task");
   if (!wroteSomething && reply && claimsAction(reply)) reply = withoutClaims(reply) || "Nothing has been changed yet, sir. Could you say that once more?";
+  // Money said to be logged when none was (18 Dec: his lesson's 1.1m "logged", and nothing was saved): those words go.
+  if (!moneyLogged && !moneyRead && reply && claimsMoney(reply)) reply = withoutMoneyClaims(reply) || "I haven't logged any money yet, sir. Tell me the amount once more and I'll log it.";
   // One question at most.
   if (reply) reply = oneQuestion(reply);
 
@@ -809,7 +842,7 @@ export async function think(
   const settling = (change: { tool: DoneAction["tool"]; wrote?: Record<string, unknown> }) =>
     change.tool === "complete_task" || (change.tool === "update_task" && Boolean(change.wrote) && Object.keys(change.wrote!).every((key) => ["status", "due_at", "day"].includes(key)));
   const settled = changes.size > 0 && [...changes.values()].every(settling) && saved.length + remembered.length + forgotten.length + routineSet.length + ruleLines.length === 0 && !clash && !slot && !proposal;
-  return { talk: talk || undefined, question, replyBody: shaped?.body, reply, tools, titles, planId, ...(plansByDay.size > 1 ? { planIds: planIdsOf() } : {}), choices, mediaIds, offerIds: offerIds.filter(Number.isFinite), fetched, clash, askComplete, slot, areaAsk, proposal, sendItems, showRules, showUndo, libraryChoices, changed: [...changes.keys()], settled };
+  return { ...(doneUndo.length ? { doneUndo } : {}), talk: talk || undefined, question, replyBody: shaped?.body, reply, tools, titles, planId, ...(plansByDay.size > 1 ? { planIds: planIdsOf() } : {}), choices, mediaIds, offerIds: offerIds.filter(Number.isFinite), fetched, clash, askComplete, slot, areaAsk, proposal, sendItems, showRules, showUndo, libraryChoices, changed: [...changes.keys()], settled };
 }
 
 /** A day he named, without a time: he is asked (best first), Tony's own pick for an "auto" kind, or two halves offered. */

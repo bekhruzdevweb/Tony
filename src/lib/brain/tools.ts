@@ -28,6 +28,7 @@ import { weekNamed } from "../week-rules";
 import { flowAction, startFlow } from "../week-plan";
 import { clearBig3, setBig3 } from "../big3";
 import { prayerNamed } from "../prayer-rules";
+import { plannedMatch } from "../logged-rules";
 import { addSubtasks, allDone, findSubtask, progress, removeSubtask, setSubtaskDone, subtasksFor } from "../subtasks";
 import { normalTag, normalTags, prefixTag, tagsFor } from "../tags";
 import { namesDay } from "./checks";
@@ -75,7 +76,17 @@ export const TOOLS: ToolDefinition[] = [
   tool(
     "add_task",
     "Create a task.",
-    { ...taskFields, subtasks: { type: "array", items: { type: "string" }, description: "Its parts, when his request lists them (\"stories about X, Y and Z\" → X, Y, Z)" }, attach_shared: attach, reply },
+    {
+      ...taskFields,
+      subtasks: { type: "array", items: { type: "string" }, description: "Its parts, when his request lists them (\"stories about X, Y and Z\" → X, Y, Z)" },
+      attach_shared: attach,
+      done: {
+        type: "boolean",
+        description:
+          "He already did it and tells you afterwards (\"I finished my lesson with Group A\", \"I conducted a lesson\", \"I watched the masterclass\", \"did 40 minutes of IELTS reading\"): true. Tony's code ticks the task on his list that it means (full points); if none, it goes in as done and counts half, as it was not planned. Title in his words, duration his figure or your estimate. Never for something still to do.",
+      },
+      reply,
+    },
     ["title"],
   ),
   tool(
@@ -567,6 +578,24 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       if (fields.dueAt && said !== undefined && isLinkTask(fields.patch.title, fields.patch.notes) && !givesTime(ownWords(said))) {
         fields.dueAt = undefined;
         delete fields.patch.due_at;
+      }
+      // Something he already did (19 Dec: "I have conducted a lesson, added as a task, and I have completed"): the task
+      // on his list it means is ticked, full points; with none, it goes in as done and counts half (never planned).
+      if (args.done === true) {
+        const listed = await db.from("tasks").select().in("status", OPEN_STATUSES);
+        check("add_task", listed.error);
+        const planned = plannedMatch(fields.patch.title, listed.data as Task[], now);
+        if (planned) {
+          const { xp } = await finishTask(planned, "done", now);
+          return { ok: true, task_id: planned.id, task: planned.title, ticked_planned: true, ...(xp ? { points: xp.label } : {}), note: "It was on his list: ticked, with full points." };
+        }
+        const at = fields.dueAt && fields.dueAt.getTime() <= now.getTime() ? fields.dueAt : now;
+        const row: Partial<Task> = { ...fields.patch, due_at: at.toISOString(), anytime: false, free_time: false, habit: false, repeat_rule: null, status: "todo" };
+        row.duration_minutes ??= estimateMinutes(fields.patch.title);
+        const { data, error } = await db.from("tasks").insert(row).select().single();
+        check("add_task", error);
+        const { xp } = await finishTask(data as Task, "done", now, { logged: true });
+        return { ok: true, task_id: (data as Task).id, task: (data as Task).title, logged: true, ...(xp ? { points: xp.label } : {}), note: "Not on his list: added as done; it counts half, as it was not planned." };
       }
       // The same task twice is almost always a mistake (and once was: a
       // complaint about a late reminder became a second copy of the task).
