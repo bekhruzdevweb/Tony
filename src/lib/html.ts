@@ -47,3 +47,23 @@ export function emphasise(text: string, titles: string[] = []): string {
     .join("");
   return esc(marked).replaceAll(OPEN, "<b>").replaceAll(CLOSE, "</b>");
 }
+
+/** The named codes pages put in titles ("&laquo;" is «); numbered ones ("&#xab;", "&#8226;") are read by number. */
+const NAMED: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", laquo: "«", raquo: "»", bull: "•", middot: "·", ndash: "–", mdash: "—",
+  hellip: "…", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", copy: "©", reg: "®", trade: "™", euro: "€", times: "×",
+};
+
+/**
+ * A page's text with its HTML codes turned back into characters (19 Dec: library buttons read "&#xab;CLAUDE&#xbb;"
+ * and "Login &#x2022; Instagram"). An unknown code is left as it is.
+ */
+export function decodeEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) => {
+    if (code[0] === "#") {
+      const n = code[1] === "x" || code[1] === "X" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+      return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : whole;
+    }
+    return NAMED[code.toLowerCase()] ?? whole;
+  });
+}

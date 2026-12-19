@@ -40,6 +40,7 @@ import { refuseRepeats } from "./dedupe";
 import { logEvent } from "./events";
 import { env } from "./env";
 import { b, code, emphasise, esc, plain } from "./html";
+import { siteName, youtubeId } from "./link-view";
 import { askedToSend, asksForMedia, pointsAtMedia, loadMedia, mediaCaption, mediaLabel, mediaListForTask, saveMedia, sendMedia, sendTogether, type Media, sendTaskExample } from "./media";
 import { logMessage } from "./messages";
 import { handlePollAnswer } from "./polls";
@@ -1627,10 +1628,24 @@ export function getBot(): Bot | undefined {
       await sendLibraryItems(chatId, [ref]);
       return;
     }
-    const text = `${itemLabel(item)}${item.url ? `\n${item.url}` : item.description ? `\n${item.description}` : ""}`;
-    await sendMarkdown(bot, chatId, text);
+    const label = itemLabel(item);
+    const text = `${label}${item.url ? `\n${item.url}` : item.description ? `\n${item.description}` : ""}`;
+    // A link comes as a card with its preview and buttons, never a bare address (19 Dec: "horrible link design …
+    // I cannot tap the link"): a YouTube video opens in the mini app's player, or in YouTube.
+    const sent = item.url ? await sendLinkCard(chatId, label, item.url).catch((error) => (console.error("Link card refused:", error), undefined)) : undefined;
+    if (sent === undefined) await sendMarkdown(bot, chatId, text);
     await logMessage("tony", text);
-    await logEvent("sent_item", { ref, label: itemLabel(item) });
+    await logEvent("sent_item", { ref, label });
+  };
+
+  /** One link as a card: its title, Telegram's preview of the page, and [▶️ Watch in Tony] [YouTube ↗] or [Open ↗]. */
+  const sendLinkCard = async (chatId: number, label: string, url: string): Promise<number> => {
+    const base = (await getSettings().catch(() => undefined))?.app_url;
+    const keyboard = new InlineKeyboard();
+    if (youtubeId(url) && base?.startsWith("https://")) keyboard.webApp("▶️ Watch in Tony", `${base.replace(/\/$/, "")}/?watch=${encodeURIComponent(url)}`);
+    keyboard.url(youtubeId(url) ? "YouTube ↗" : `Open ${siteName(url)} ↗`, url);
+    const sent = await bot.api.sendMessage(chatId, esc(label), { parse_mode: "HTML", link_preview_options: { url, prefer_large_media: true }, reply_markup: keyboard });
+    return sent.message_id;
   };
 
   const showUndo = async (chatId: number) => {

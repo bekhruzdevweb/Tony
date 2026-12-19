@@ -4,6 +4,7 @@
  * "the photo I sent yesterday". Pure ranking, no database; tested in
  * tests/library.test.ts.
  */
+import { decodeEntities } from "./html";
 import { hisDate, localDate, TIMEZONE } from "./time";
 
 export type LibraryItem = {
@@ -131,6 +132,15 @@ export function isPromoCaption(caption: string | null | undefined): boolean {
 }
 
 /** The site an item comes from, as he would name it. */
+/**
+ * A title that says nothing about the page: a bare site name ("Instagram"), or the sign-in page a site showed
+ * instead of the post ("Login • Instagram", 19 Dec).
+ */
+export function emptyTitle(title: string): boolean {
+  const clean = decodeEntities(title).replace(/\s+/g, " ").trim();
+  return /^(instagram|youtube|facebook|tiktok|x|twitter|telegram|threads)$/i.test(clean) || /^(log ?in|sign ?in|sign up|войти|вход)\b/i.test(clean) || /\b(log ?in|sign ?in)\s*[•·|–-]\s*(instagram|facebook|threads|tiktok)\b/i.test(clean);
+}
+
 export function siteOf(url: string | null | undefined): string | undefined {
   if (!url) return undefined;
   if (/youtu\.?be/i.test(url)) return "youtube";
@@ -231,7 +241,8 @@ export function itemLabel(item: LibraryItem, now = new Date()): string {
     ? `${item.album} ${item.kind === "photo" ? "photos" : "files"} (one forwarded post)`
     : (
         (item.kind === "document" ? item.note?.trim() || fileNameOf(item) : undefined) ||
-        item.title?.trim() ||
+        (item.title?.trim() && !emptyTitle(item.title) ? decodeEntities(item.title.trim()) : undefined) ||
+        (item.title?.trim() && item.url ? describeUrl(item.url) : undefined) ||
         item.note?.trim() ||
         item.description?.split("\n").pop()?.replace(/^Shows:\s*/, "").trim() ||
         (site ? `${site} ${item.kind}` : `Saved ${item.kind}`)

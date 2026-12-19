@@ -21,6 +21,8 @@ type WebApp = {
   onEvent(event: string, handler: () => void): void;
   offEvent(event: string, handler: () => void): void;
   BackButton: { show(): void; hide(): void; onClick(handler: () => void): void; offClick(handler: () => void): void };
+  openLink?(url: string): void;
+  openTelegramLink?(url: string): void;
   HapticFeedback?: {
     impactOccurred(style: "light" | "medium" | "heavy"): void;
     notificationOccurred(type: "success" | "warning" | "error"): void;
@@ -33,6 +35,14 @@ export function webApp(): WebApp | undefined {
   if (typeof window === "undefined") return undefined;
   const app = (window as unknown as { Telegram?: { WebApp?: WebApp } }).Telegram?.WebApp;
   return app?.initData ? app : undefined;
+}
+
+/** Opens a link outside the app: inside Telegram through Telegram (YouTube opens its app), else a new tab. */
+export function openOutside(url: string) {
+  const app = webApp();
+  if (app && /^https:\/\/t\.me\//.test(url) && app.openTelegramLink) return app.openTelegramLink(url);
+  if (app?.openLink) return app.openLink(url);
+  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 /** fetch, carrying Telegram's signed sign-in data when inside Telegram. */

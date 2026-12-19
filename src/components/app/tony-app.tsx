@@ -18,6 +18,8 @@ import { splitToday } from "@/lib/today";
 import { addMinutes, localDate } from "@/lib/time";
 import { applyTelegramTheme, haptic, pushBack, tonyFetch, webApp } from "./telegram";
 import { useTony } from "./use-tony";
+import { youtubeId } from "@/lib/link-view";
+import { VideoSheet } from "./video";
 
 type Main = "today" | "week" | "tony" | "growth" | "money";
 type Tab = Main | "inbox" | "search" | "filters" | "habits" | `project:${number}`;
@@ -97,7 +99,7 @@ const readTheme = (): Theme => {
   return saved === "dark" || saved === "system" ? saved : "light";
 };
 
-export function TonyApp({ initial, initialTab, initialPlan }: { initial: AppState; initialTab?: string; initialPlan?: string }) {
+export function TonyApp({ initial, initialTab, initialPlan, initialWatch }: { initial: AppState; initialTab?: string; initialPlan?: string; initialWatch?: string }) {
   const tony = useTony(initial);
   const { state, act, say, toast, signedOut } = tony;
   // "?tab=week" (the Sunday invitation's button) opens the Week tab; any of the five can be opened so.
@@ -178,6 +180,20 @@ export function TonyApp({ initial, initialTab, initialPlan }: { initial: AppStat
     return result.ok;
   };
 
+  // Opened from Telegram's "▶️ Watch in Tony" (19 Dec): the video plays in a sheet over the app.
+  const [watching, setWatching] = useState<string | null>(() => (initialWatch && /^https:\/\//.test(initialWatch) && youtubeId(initialWatch) ? initialWatch : null));
+  useEffect(() => {
+    if (!initialWatch) return;
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("watch");
+      window.history.replaceState(null, "", url);
+    } catch {
+      // The address keeps it; nothing else depends on it.
+    }
+  }, [initialWatch]);
+  useEffect(() => (watching ? pushBack(() => setWatching(null)) : undefined), [watching]);
+
   // Opened from Telegram's "Pick tomorrow's Big 3" (17 Dec: it opened the website): the mini app, straight into
   // planning tomorrow in the chat, unless tomorrow is planned or a planning card from the last half hour waits there.
   const opened = useRef(false);
@@ -221,6 +237,8 @@ export function TonyApp({ initial, initialTab, initialPlan }: { initial: AppStat
       const base = new Date(state.now);
       const offset = choice === "today" ? 0 : choice === "tomorrow" ? 1 : (8 - ((new Date(base.getTime() + 5 * 3_600_000).getUTCDay() + 6) % 7)) % 7 || 7;
       const day = localDate(addMinutes(base, offset * 24 * 60));
+      // A task with no time stays one with no time on its new day (it became a 20:00 task with a reminder, 19 Dec).
+      if (task.anytime) return void act("update_task", { id: task.id, anytime: true, day });
       const time = task.due_at ? formatTime(new Date(task.due_at)) : "09:00";
       // A time already gone today moves to the next hour instead.
       let due_at = `${day}T${time}`;
@@ -428,8 +446,13 @@ export function TonyApp({ initial, initialTab, initialPlan }: { initial: AppStat
             setSheet(null);
             void act("update_task", { id: task.id, status: "dropped" }, (s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== task.id) }));
           }}
+          onToggle={toggle}
+          onStart={start}
+          onMove={redate}
         />
       )}
+
+      {watching && <VideoSheet url={watching} onClose={() => setWatching(null)} />}
 
       {toast && (
         <div role="status" className="toast-in pointer-events-none fixed inset-x-0 top-0 z-50 flex justify-center px-4 pt-[calc(env(safe-area-inset-top)+12px)]">

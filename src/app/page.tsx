@@ -5,12 +5,12 @@ import { loadAppState } from "@/lib/app-state";
 import { getBot } from "@/lib/bot";
 import { hasSession } from "@/lib/session";
 
-export default async function Home({ searchParams }: { searchParams: Promise<{ login?: string; tab?: string; plan?: string }> }) {
+export default async function Home({ searchParams }: { searchParams: Promise<{ login?: string; tab?: string; plan?: string; watch?: string }> }) {
   await connection();
 
   if (await hasSession()) {
     const params = await searchParams;
-    return <TonyApp initial={await loadAppState()} initialTab={params.tab} initialPlan={params.plan} />;
+    return <TonyApp initial={await loadAppState()} initialTab={params.tab} initialPlan={params.plan} initialWatch={params.watch} />;
   }
 
   // Signed out: say only what a stranger may know, which is how to ask Tony for a key.

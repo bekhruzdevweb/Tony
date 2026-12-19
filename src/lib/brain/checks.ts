@@ -3,6 +3,8 @@
  * covered by a regression test in tests/brain-checks.test.ts.
  */
 import { formatDay, formatTime, formatWhen, parseLocalDateTime, relativeDay } from "../time";
+import { decodeEntities } from "../html";
+import { emptyTitle } from "../library-rules";
 
 export type ReminderDecision = "move" | "same" | "extra";
 
@@ -318,19 +320,19 @@ export function asksToSave(text: string): boolean {
 
 /** A page's title from its HTML (og:title first), or a readable stand-in from the address. */
 export function titleFrom(html: string, url: string): string {
-  const decode = (text: string) => text.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+  const decode = (text: string) => decodeEntities(text).replace(/\s+/g, " ").trim();
   const og = /<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i.exec(html)?.[1] ?? /<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:title["']/i.exec(html)?.[1];
   const title = og ?? /<title[^>]*>([^<]+)<\/title>/i.exec(html)?.[1];
   const clean = title ? decode(title) : "";
-  // A bare site name ("Instagram") says nothing about the page.
-  if (clean && !/^(instagram|youtube|facebook|tiktok|x|twitter|telegram)$/i.test(clean)) return clean.slice(0, 120);
+  // A bare site name ("Instagram"), or the sign-in page shown instead of the post ("Login • Instagram"), says nothing.
+  if (clean && !emptyTitle(clean)) return clean.slice(0, 120);
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.replace(/^www\./, "");
     const kind = /instagram\.com\/reel/.test(url) ? "Instagram reel" : /instagram\.com\/p\//.test(url) ? "Instagram post" : /youtu\.?be/.test(host) ? "YouTube video" : /t\.me/.test(host) ? "Telegram post" : host;
-    return clean && kind === host ? `${clean} (${host})` : kind;
+    return kind;
   } catch {
-    return clean || url;
+    return clean && !emptyTitle(clean) ? clean : url;
   }
 }
 

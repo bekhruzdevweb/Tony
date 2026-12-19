@@ -254,6 +254,22 @@ describe("10 Dec: the week card and a clean chat, through the bot", () => {
     expect(JSON.stringify(sent()[0].payload)).toContain("Change source");
   });
 
+  it("19 Dec: a library link goes out as a card: its preview, ▶️ Watch in Tony and YouTube, a clean title", async () => {
+    calls.length = 0;
+    const bot = await botFor();
+    vi.setSystemTime(at("2026-12-19T05:35"));
+    (state.db.rows("settings")[0] as Record<string, unknown>).app_url = "https://tony-six-bay.vercel.app";
+    const video = state.db.insert("library", { kind: "link", url: "https://youtu.be/SaiTtbRJwic", title: "Instagram Masterclass &#x2022; Brock Johnson", source: "sent", created_at: at("2026-12-18T11:00").toISOString() }) as { id: number };
+    await bot.handleUpdate(tap(950, `lib:send:library:${video.id}`, 949));
+    const card = calls.find((call) => call.method === "sendMessage" && JSON.stringify(call.payload).includes("link_preview_options"))!;
+    expect(card).toBeDefined();
+    expect(card.payload.text).toBe("▶️ Instagram Masterclass • Brock Johnson · Fri 18 Dec");
+    expect(card.payload.link_preview_options).toMatchObject({ url: "https://youtu.be/SaiTtbRJwic", prefer_large_media: true });
+    const buttons = (card.payload.reply_markup as { inline_keyboard: { text: string; url?: string; web_app?: { url: string } }[][] }).inline_keyboard.flat();
+    expect(buttons[0]).toMatchObject({ text: "▶️ Watch in Tony", web_app: { url: `https://tony-six-bay.vercel.app/?watch=${encodeURIComponent("https://youtu.be/SaiTtbRJwic")}` } });
+    expect(buttons[1]).toMatchObject({ text: "YouTube ↗", url: "https://youtu.be/SaiTtbRJwic" });
+  });
+
   it("19 Dec: nothing he sends is deleted: words once answered, /today, a mistyped command", async () => {
     calls.length = 0;
     const bot = await botFor();

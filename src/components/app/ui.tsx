@@ -4,6 +4,7 @@ import { createContext, useContext, useRef, useState, type ReactNode } from "rea
 import type { AppProject, AppSubtask } from "@/lib/app-types";
 import type { Task } from "@/lib/tasks";
 import { formatTime, localDate } from "@/lib/time";
+import { rowNote } from "@/lib/link-view";
 
 const stroke = { fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round" } as const;
 
@@ -292,7 +293,8 @@ export function TaskRow(props: {
   // An anytime task (Phase J) shows its day without a time.
   const chip = dated && task.anytime ? { ...dated, text: dated.text.replace(/\s*\d{1,2}:\d{2}$/, "").trim() || "Today" } : dated;
   const ring = PRIORITY[task.priority] ?? PRIORITY[4];
-  const description = task.notes?.split("\n")[0];
+  // A bare link reads "▶ YouTube video", not its address (19 Dec).
+  const description = rowNote(task.notes?.split("\n")[0]);
   const parts = actions?.parts(task.id) ?? [];
 
   // Long-press (touch): the row's menu, as Todoist does on phones.

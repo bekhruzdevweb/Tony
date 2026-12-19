@@ -1,10 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import type { AppMedia, AppProject } from "@/lib/app-types";
+import { linksOf, notesWithoutLinks } from "@/lib/link-view";
 import type { Task } from "@/lib/tasks";
-import { formatTime, localDate } from "@/lib/time";
+import { formatDay, formatTime, localDate, relativeDay } from "@/lib/time";
+import { openOutside } from "./telegram";
 import { Icon, isOpen } from "./ui";
+import { LinkCards } from "./video";
 import { normalTags, tagText } from "@/lib/tags";
 
 /** His three priorities (23 Nov): urgent is chased that day, hourly, until he answers or it is done. */
@@ -15,8 +18,7 @@ export type SheetTarget = { task?: Task; day?: string; projectId?: number; focus
 const field = "w-full rounded-card bg-surface px-3.5 py-3 text-body outline-none placeholder:text-secondary focus:ring-2 focus:ring-primary/40";
 const label = "mb-1.5 block px-1 text-caption font-medium text-secondary";
 
-/** The bottom sheet for adding or editing one task. */
-export function TaskSheet(props: {
+type SheetProps = {
   target: SheetTarget;
   projects: AppProject[];
   /** Photos and files attached to this task. */
@@ -24,7 +26,226 @@ export function TaskSheet(props: {
   onClose: () => void;
   onSave: (action: "add_task" | "update_task", payload: Record<string, unknown>) => Promise<boolean>;
   onDelete: (task: Task) => void;
-}) {
+  /** Done, or back on the list (the round check). */
+  onToggle?: (task: Task) => void;
+  /** Start on it now. */
+  onStart?: (task: Task) => void;
+  /** To another day, keeping its time (or keeping it any time). */
+  onMove?: (task: Task, choice: "today" | "tomorrow" | "next-week") => void;
+};
+
+/**
+ * One task: a task he has opens to read first (19 Dec: the raw link in a text box could not be tapped, a task with
+ * no time read 20:00): its links as cards, a video playable in the app, Start, Move and Done. Edit opens the form.
+ * A new task, or "add a comment", opens the form at once.
+ */
+export function TaskSheet(props: SheetProps) {
+  const [editing, setEditing] = useState(!props.target.task || props.target.focus === "notes");
+  if (!editing && props.target.task) return <TaskView {...props} task={props.target.task} onEdit={() => setEditing(true)} />;
+  return <TaskForm {...props} />;
+}
+
+/** The sheet's frame: dimmed page behind, the sheet from the bottom (centred on a wide screen). */
+function Frame({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="fade-in fixed inset-0 z-40 flex items-end justify-center bg-black/40 md:items-center md:p-6" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={label}
+        onClick={(event) => event.stopPropagation()}
+        className="sheet-up safe-bottom flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-t-sheet bg-background shadow-2xl md:max-w-xl md:rounded-xl"
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+const minutesText = (minutes: number) => (minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`);
+const REPEAT_TEXT: Record<string, string> = { daily: "Daily", weekdays: "Weekdays", weekly: "Weekly" };
+
+function Chip({ icon, dot, tone, children }: { icon?: ReactNode; dot?: string; tone?: string; children: ReactNode }) {
+  return (
+    <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-surface px-3 text-sub [&_svg]:size-4 [&_svg]:text-secondary" style={tone ? { color: tone } : undefined}>
+      {dot && <span className="size-2.5 rounded-full" style={{ background: dot }} />}
+      {icon}
+      {children}
+    </span>
+  );
+}
+
+/** Notes as he wrote them, any link inside a line tappable. */
+function NoteText({ text }: { text: string }) {
+  const parts = text.split(/(https?:\/\/[^\s<>"']+)/g);
+  return (
+    <p className="text-body whitespace-pre-wrap">
+      {parts.map((part, index) =>
+        /^https?:\/\//.test(part) ? (
+          <button key={index} type="button" onClick={() => openOutside(part)} className="break-all text-primary">
+            {part}
+          </button>
+        ) : (
+          <Fragment key={index}>{part}</Fragment>
+        ),
+      )}
+    </p>
+  );
+}
+
+/** Photos, videos, voice notes and files kept with the task. */
+function Attached({ media }: { media: AppMedia[] }) {
+  if (media.length === 0) return null;
+  return (
+    <div>
+      <span className={label}>Attached</span>
+      <ul className="space-y-2">
+        {media.map((item) => (
+          <li key={item.id} className="overflow-hidden rounded-card bg-surface">
+            {item.url && (item.kind === "photo" || item.kind === "animation") && (
+              // A temporary signed link to a private file: not something the image optimiser can fetch.
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={item.url} alt={item.note ?? item.caption ?? "Attached photo"} className="max-h-72 w-full object-contain" loading="lazy" />
+            )}
+            {item.url && (item.kind === "video" || item.kind === "video_note") && <video src={item.url} controls preload="metadata" className="max-h-72 w-full" />}
+            {item.url && (item.kind === "voice" || item.kind === "audio") && <audio src={item.url} controls className="w-full" />}
+            <p className="px-3.5 py-2.5 text-sub">
+              <span className="font-medium capitalize">{item.kind}</span>
+              {(item.note || item.caption) && <span className="text-secondary"> · {item.note ?? item.caption}</span>}
+              {!item.url && <span className="block text-caption text-secondary">Kept in Telegram; Tony sends it with the reminder.</span>}
+              {item.url && item.kind === "document" && (
+                <a href={item.url} target="_blank" rel="noreferrer" className="block text-primary">
+                  Open file
+                </a>
+              )}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The task to read: title, chips, its links as cards, notes, attachments; Start, Move and Done at the bottom. */
+function TaskView(props: SheetProps & { task: Task; onEdit: () => void }) {
+  const { task, projects, media = [], onClose, onEdit, onToggle, onStart, onMove } = props;
+  const [moving, setMoving] = useState(false);
+  const now = new Date();
+  const due = task.due_at ? new Date(task.due_at) : undefined;
+  const project = projects.find((p) => p.id === task.project_id);
+  const open = isOpen(task);
+  const links = linksOf(task.notes);
+  const notes = notesWithoutLinks(task.notes);
+  const day = due ? (relativeDay(due, now) === "today" ? "Today" : relativeDay(due, now) === "tomorrow" ? "Tomorrow" : formatDay(due, now)) : undefined;
+  const ring = task.priority === 1 ? "var(--p1)" : task.priority === 2 || task.priority === 3 ? "var(--p2)" : "var(--p4)";
+  const act = (run: () => void) => () => {
+    run();
+    onClose();
+  };
+  const button = "inline-flex h-12 items-center justify-center gap-1.5 rounded-card text-sub font-semibold [&_svg]:size-5";
+  return (
+    <Frame label="Task" onClose={onClose}>
+      <div className="flex items-center justify-between px-4 pt-3 pb-1">
+        <button type="button" onClick={onClose} aria-label="Close" className="grid size-11 place-items-center rounded-full text-secondary">
+          {Icon.close}
+        </button>
+        <span className="text-sub font-semibold">Task</span>
+        <button type="button" onClick={onEdit} className="h-11 rounded-full px-4 text-body font-semibold text-primary">
+          Edit
+        </button>
+      </div>
+
+      <div className="flex-1 space-y-5 overflow-y-auto px-4 pb-5">
+        <div>
+          <div className="flex items-start gap-3 pt-2">
+            <button
+              type="button"
+              aria-label={open ? "Mark done" : "Not done yet"}
+              onClick={onToggle ? act(() => onToggle(task)) : undefined}
+              className={`mt-1 grid size-7 shrink-0 place-items-center rounded-full border-2 ${open ? "" : "border-done bg-done text-white"}`}
+              style={open ? { borderColor: ring } : undefined}
+            >
+              {!open && <span className="[&_svg]:size-4">{Icon.check}</span>}
+            </button>
+            <h2 className={`text-section leading-tight font-semibold ${open ? "" : "text-secondary line-through"}`}>{task.title}</h2>
+          </div>
+          <div className="mt-3.5 flex flex-wrap gap-2 pl-10">
+            {project && <Chip dot={project.color}>{project.name}</Chip>}
+            {day ? <Chip icon={Icon.calendar}>{day}</Chip> : <Chip icon={Icon.inbox}>Inbox</Chip>}
+            {due && <Chip icon={Icon.clock}>{task.anytime ? "Any time" : formatTime(due)}</Chip>}
+            {task.duration_minutes ? <Chip>⏱ {minutesText(task.duration_minutes)}</Chip> : null}
+            {task.priority === 1 && <Chip tone="var(--p1)">Urgent</Chip>}
+            {(task.priority === 2 || task.priority === 3) && <Chip tone="var(--p2)">Important</Chip>}
+            {task.repeat_rule && REPEAT_TEXT[task.repeat_rule] && <Chip icon={Icon.repeat}>{REPEAT_TEXT[task.repeat_rule]}</Chip>}
+            {(task.tags ?? []).map((tag) => (
+              <Chip key={tag}>#{tag}</Chip>
+            ))}
+          </div>
+        </div>
+
+        <LinkCards links={links} />
+
+        <div>
+          <span className={label}>Notes</span>
+          {notes ? (
+            <div className="rounded-card bg-surface px-3.5 py-3">
+              <NoteText text={notes} />
+            </div>
+          ) : (
+            <button type="button" onClick={onEdit} className="w-full rounded-card bg-surface px-3.5 py-3 text-left text-body text-secondary">
+              Add a note
+            </button>
+          )}
+        </div>
+
+        <Attached media={media} />
+      </div>
+
+      {(onToggle || onStart || onMove) && (
+        <div className="border-t border-hairline px-4 pt-3 pb-4">
+          {moving && onMove && (
+            <div className="mb-2 grid grid-cols-4 gap-1.5">
+              {(["today", "tomorrow", "next-week"] as const).map((choice) => (
+                <button key={choice} type="button" onClick={act(() => onMove(task, choice))} className="h-10 rounded-[10px] bg-surface text-sub font-medium">
+                  {choice === "today" ? "Today" : choice === "tomorrow" ? "Tomorrow" : "Next week"}
+                </button>
+              ))}
+              <button type="button" onClick={onEdit} className="h-10 rounded-[10px] bg-surface text-sub font-medium text-primary">
+                A day…
+              </button>
+            </div>
+          )}
+          {open ? (
+            <div className="grid grid-cols-3 gap-2">
+              {onStart && task.status !== "in_progress" ? (
+                <button type="button" onClick={act(() => onStart(task))} className={`${button} bg-surface`}>
+                  {Icon.play} Start
+                </button>
+              ) : (
+                <span className={`${button} bg-surface text-secondary`}>{task.status === "in_progress" ? "Started" : ""}</span>
+              )}
+              <button type="button" onClick={() => setMoving((shown) => !shown)} aria-expanded={moving} className={`${button} ${moving ? "bg-primary-soft text-primary-ink" : "bg-surface"}`}>
+                {Icon.calendar} Move
+              </button>
+              <button type="button" onClick={onToggle ? act(() => onToggle(task)) : undefined} className={`${button} bg-done text-white`}>
+                {Icon.check} Done
+              </button>
+            </div>
+          ) : (
+            onToggle && (
+              <button type="button" onClick={act(() => onToggle(task))} className={`${button} w-full bg-surface`}>
+                ↩ Not done yet
+              </button>
+            )
+          )}
+        </div>
+      )}
+    </Frame>
+  );
+}
+
+/** The form for a new task or for changing one. */
+function TaskForm(props: SheetProps) {
   const { target, projects, media = [], onClose, onSave, onDelete } = props;
   const task = target.task;
   const due = task?.due_at ? new Date(task.due_at) : undefined;
@@ -32,7 +253,8 @@ export function TaskSheet(props: {
   const [title, setTitle] = useState(task?.title ?? "");
   const [notes, setNotes] = useState(task?.notes ?? "");
   const [date, setDate] = useState(due ? localDate(due) : (target.day ?? ""));
-  const [time, setTime] = useState(due ? formatTime(due) : "");
+  // A task with no time on its day shows no time (it read 20:00, its quiet check, 19 Dec).
+  const [time, setTime] = useState(due && !task?.anytime ? formatTime(due) : "");
   const [priority, setPriority] = useState(task?.priority === 3 ? 2 : (task?.priority ?? 4));
   const [project, setProject] = useState(projects.find((p) => p.id === (task?.project_id ?? target.projectId))?.name ?? "none");
   const [duration, setDuration] = useState(task?.duration_minutes ? String(task.duration_minutes) : "");
@@ -51,11 +273,15 @@ export function TaskSheet(props: {
     if (task ? typedTags.join(" ") !== (task.tags ?? []).join(" ") : typedTags.length > 0) payload.tags = typedTags;
     const wantsHabit = habit && repeat !== "none";
     if (task ? wantsHabit !== Boolean(task.habit) : wantsHabit) payload.habit = wantsHabit;
-    // Times are Tashkent time. A date with no time means 09:00 that day.
-    const dueText = date ? `${date}T${time || "09:00"}` : "";
-    const before = due ? `${localDate(due)}T${formatTime(due)}` : "";
-    if (dueText && dueText !== before) payload.due_at = dueText;
-    if (!dueText && task?.due_at) payload.clear_due = true;
+    // Times are Tashkent time. A date with no time is any time that day (one quiet check in the evening), never 09:00.
+    if (date && time) {
+      const dueText = `${date}T${time}`;
+      if (task?.anytime || !due || dueText !== `${localDate(due)}T${formatTime(due)}`) payload.due_at = dueText;
+    } else if (date && !(task?.anytime && due && localDate(due) === date)) {
+      payload.anytime = true;
+      payload.day = date;
+    }
+    if (!date && task?.due_at) payload.clear_due = true;
     if (task) payload.id = task.id;
     const ok = await onSave(task ? "update_task" : "add_task", payload);
     setSaving(false);
@@ -99,34 +325,7 @@ export function TaskSheet(props: {
             <textarea className={field} rows={2} placeholder="Description" autoFocus={target.focus === "notes"} value={notes ?? ""} onChange={(event) => setNotes(event.target.value)} />
           </div>
 
-          {media.length > 0 && (
-            <div>
-              <span className={label}>Attached</span>
-              <ul className="space-y-2">
-                {media.map((item) => (
-                  <li key={item.id} className="overflow-hidden rounded-card bg-surface">
-                    {item.url && (item.kind === "photo" || item.kind === "animation") && (
-                      // A temporary signed link to a private file: not something the image optimiser can fetch.
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={item.url} alt={item.note ?? item.caption ?? "Attached photo"} className="max-h-72 w-full object-contain" loading="lazy" />
-                    )}
-                    {item.url && (item.kind === "video" || item.kind === "video_note") && <video src={item.url} controls preload="metadata" className="max-h-72 w-full" />}
-                    {item.url && (item.kind === "voice" || item.kind === "audio") && <audio src={item.url} controls className="w-full" />}
-                    <p className="px-3.5 py-2.5 text-sub">
-                      <span className="font-medium capitalize">{item.kind}</span>
-                      {(item.note || item.caption) && <span className="text-secondary"> · {item.note ?? item.caption}</span>}
-                      {!item.url && <span className="block text-caption text-secondary">Kept in Telegram; Tony sends it with the reminder.</span>}
-                      {item.url && item.kind === "document" && (
-                        <a href={item.url} target="_blank" rel="noreferrer" className="block text-primary">
-                          Open file
-                        </a>
-                      )}
-                    </p>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <Attached media={media} />
 
           <div>
             <span className={label}>Date and time (Tashkent)</span>
@@ -135,9 +334,19 @@ export function TaskSheet(props: {
               <input type="time" aria-label="Time" className={`${field} min-w-0 basis-2/5 appearance-none`} value={time} onChange={(event) => setTime(event.target.value)} />
             </div>
             {date && (
-              <button type="button" className="mt-1.5 h-9 px-1 text-sub text-secondary" onClick={() => (setDate(""), setTime(""))}>
-                Remove date (move to Inbox)
-              </button>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3">
+                <span className="px-1 text-sub text-secondary">{time ? "Reminder at that time" : "No time: any time that day"}</span>
+                <span className="flex">
+                  {time && (
+                    <button type="button" className="h-9 px-1 text-sub text-primary" onClick={() => setTime("")}>
+                      Any time
+                    </button>
+                  )}
+                  <button type="button" className="h-9 px-2 text-sub text-secondary" onClick={() => (setDate(""), setTime(""))}>
+                    Remove date
+                  </button>
+                </span>
+              </div>
             )}
           </div>
 
