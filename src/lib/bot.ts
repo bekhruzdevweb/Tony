@@ -67,7 +67,7 @@ import { forgetFact, memoryList } from "./memory";
 import { keepDropped } from "./memory-review";
 import { memoryPage } from "./memory-rules";
 import { dayFromText } from "./schedule";
-import { closestCommand, connectTelegram, HELP, knownCommand, TODAY_ALIASES } from "./telegram-setup";
+import { closestCommand, connectTelegram, HELP, TODAY_ALIASES } from "./telegram-setup";
 import { addMinutes, dayBounds, formatTime, hisTomorrow, localDate, parseLocalDateTime, TIMEZONE, toWholeMinute } from "./time";
 import { BoardNotReady, postBoard, shortLabel, toggleFromBoard } from "./today-board";
 import { flipTick, hasTaskList, LIST_TICK, withoutTicks, withTicks } from "./list-ticks";
@@ -124,17 +124,9 @@ export function getBot(): Bot | undefined {
   // The same text is never sent twice running.
   refuseRepeats(bot);
 
-  // His commands (/today, /help, ...) are removed as soon as Tony has handled
-  // them: the answer is what matters. A mistyped command stays ten minutes
-  // beside its "did you mean" (see the text handler below).
-  bot.use(async (ctx, next) => {
-    await next();
-    const ownerId = env.telegramOwnerId;
-    const message = ctx.message;
-    if (!message || !ctx.chat || ownerId === undefined || ctx.chat.id !== ownerId) return;
-    if (!knownCommand(message.text)) return;
-    await deleteNow(bot, ctx.chat.id, message.message_id);
-  });
+  // What he sends is never removed (19 Dec: "he keep deleting my messages over and over again"): not his commands,
+  // not his words or voice notes once answered, not the message an apology answers. Only "clean the chat" (or
+  // /clean), which he asks for himself, sweeps the chat.
 
   bot.command("start", async (ctx) => {
     const ownerId = env.telegramOwnerId;
@@ -169,15 +161,10 @@ export function getBot(): Bot | undefined {
   /** Sends formatted text to the chat of this update, recording it when it has a kind. */
   const say = (ctx: Context, html: string, options: Parameters<typeof sendTracked>[3] = {}) => sendTracked(bot, ctx.chat!.id, html, options);
 
-  /**
-   * An apology or "unknown command": removed after ten minutes, together
-   * with his message that caused it (unless that was a voice note, which is kept).
-   */
-  const oops = async (ctx: Context, text: string, options: { keepTheirs?: boolean } = {}) => {
-    const deleteAfter = new Date(Date.now() + ERROR_MINUTES * 60_000);
+  /** An apology or "unknown command": Tony's line goes after ten minutes; his message stays. */
+  const oops = async (ctx: Context, text: string) => {
     const sent = await ctx.reply(text);
-    await track(sent.message_id, "error", { deleteAfter });
-    if (ctx.message && !options.keepTheirs) await track(ctx.message.message_id, "error", { incoming: true, deleteAfter });
+    await track(sent.message_id, "error", { deleteAfter: new Date(Date.now() + ERROR_MINUTES * 60_000) });
   };
 
   bot.command("ping", async (ctx) => {
@@ -230,7 +217,7 @@ export function getBot(): Bot | undefined {
   const tasks = bot.errorBoundary(async ({ ctx, error }) => {
     console.error("Bot handler failed:", error);
     try {
-      if (ctx.chat) await oops(ctx, "My apologies, sir. I could not reach the task list just now.", { keepTheirs: Boolean(ctx.message?.voice) });
+      if (ctx.chat) await oops(ctx, "My apologies, sir. I could not reach the task list just now.");
     } catch (replyError) {
       console.error("Could not send the apology:", replyError);
     }
@@ -1534,15 +1521,6 @@ export function getBot(): Bot | undefined {
     return Boolean(settings?.pending_note && settings.pending_note_at && Date.now() - Date.parse(settings.pending_note_at) < 30 * 60_000);
   };
 
-  const tidyHis = async (chatId: number, messages: Message[]) => {
-    for (const message of messages) {
-      const words = message.text ?? "";
-      const keep = Boolean(message.photo || message.video || message.video_note || message.document || message.animation || message.forward_origin || message.caption || linksIn(words).length);
-      if (keep || !(message.text || message.voice || message.audio)) continue;
-      await deleteNow(bot, chatId, message.message_id);
-    }
-  };
-
   /** Sends saved originals back; says only what Telegram confirmed it delivered. */
   const sendOriginals = async (ctx: Context, ids: number[]): Promise<string> => {
     const sent: string[] = [];
@@ -2117,10 +2095,9 @@ export function getBot(): Bot | undefined {
     const typed = updates.map((update) => update.message?.text ?? "").join("\n");
     for (const url of linksIn(typed)) await saveToLibrary({ kind: "link", url, title: await fetchTitle(url, 3_000).catch(() => describeUrl(url)), description: wordsAround(parts.join("\n")), source: "sent" });
     if (savedId) await updateSettings({ last_shared_media_id: savedId }).catch(() => undefined);
-    const { reply, failed } = await answer(ctx, parts.join("\n\n"), {
+    const { reply } = await answer(ctx, parts.join("\n\n"), {
       note: `He sent these ${updates.length} messages together, within a minute: they are ONE request. Handle them as one, answer once.${spoken ? " One was a voice note; its transcript is included, so you did hear him." : ""}`,
     });
-    if (!failed && ctx.chat) await tidyHis(ctx.chat.id, updates.flatMap((update) => (update.message ? [update.message] : [])));
     if (shared) await updateSettings({ last_shared_text: shared.slice(0, 2000), last_shared_at: new Date().toISOString() }).catch(() => undefined);
     void reply;
   };
@@ -2158,7 +2135,6 @@ export function getBot(): Bot | undefined {
       const line = logged?.ok ? await moneyLogged(logged.table, logged.id, new Date(), logged.points).catch(() => undefined) : undefined;
       if (logged?.ok && line) {
         await say(ctx, line, { keyboard: moneyKeyboard(logged.table, logged.id), kind: "confirmation", deleteAfter: hoursFromNow(CONFIRMATION_HOURS) });
-        await tidyHis(ctx.chat.id, [ctx.message]);
         return;
       }
       // Not logged (the database not ready): Tony answers it as usual.
@@ -2169,11 +2145,10 @@ export function getBot(): Bot | undefined {
     // A link with a request ("remind me to watch this on Monday") is a task: the link goes into its notes.
     const rest = found ? text.replace(found, " ").trim() : "";
     const link = found && !(wantsSomething(rest) || givesTime(rest) || dayFromText(rest, new Date())) ? found : undefined;
-    const { reply, failed } = await answer(ctx, text, link ? {
+    const { reply } = await answer(ctx, text, link ? {
       link,
       note: `He sent a link: ${link}. Read it with web_fetch and sum it up: one line on what it is, then the key points as a short list. If he also asked something about it, answer that. Do not add a task or save anything yourself: Save and Task buttons are shown under your reply.`,
     } : {});
-    if (!failed) await tidyHis(ctx.chat.id, [ctx.message]);
     // Every link he sends goes into his library, with its title (phase b).
     for (const url of linksIn(text)) await saveToLibrary({ kind: "link", url, title: await pageTitle(url).catch(() => describeUrl(url)), description: wordsAround(text), source: "sent" });
     // "Tell me what's left", "say it": he asked to hear it, so the summary is spoken too.
@@ -2202,15 +2177,14 @@ export function getBot(): Bot | undefined {
       );
     } catch (error) {
       console.error("Voice note failed:", error);
-      return oops(ctx, "My apologies, sir. I could not hear that one; would you send it again or type it?", { keepTheirs: true });
+      return oops(ctx, "My apologies, sir. I could not hear that one; would you send it again or type it?");
     }
     if (!text) return ctx.reply("I heard only silence, sir. Would you say that again?");
     // Replies to a voice note are kept for a day before any tidying.
-    const { reply, confirmed, completed, failed } = await answer(ctx, text, {
+    const { reply, confirmed, completed } = await answer(ctx, text, {
       note: "He said this in a voice note; this is its transcript, so you did hear him.",
       keepHours: VOICE_REPLY_HOURS,
     });
-    if (!failed) await tidyHis(ctx.chat.id, [ctx.message]);
 
     // Spoken to, Tony answers aloud as well (when a voice is configured):
     // cheerfully when a task was just ticked off, softly late in the evening.

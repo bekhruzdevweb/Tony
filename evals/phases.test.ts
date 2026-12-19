@@ -199,7 +199,7 @@ describe("10 Dec: /clean cleans the whole chat", () => {
   });
 });
 
-// ── 10 Dec: the week card, one message redrawn in place; his handled messages go ──
+// ── 10 Dec: the week card, one message redrawn in place (his messages stay since 19 Dec) ──
 describe("10 Dec: the week card and a clean chat, through the bot", () => {
   const calls: { method: string; payload: Record<string, unknown> }[] = [];
   let nextId = 600;
@@ -238,7 +238,8 @@ describe("10 Dec: the week card and a clean chat, through the bot", () => {
     expect(sent()).toHaveLength(1);
     expect(JSON.stringify(sent()[0].payload)).toContain("Logged");
     expect(JSON.stringify(sent()[0].payload)).toContain(`m:u:e:${taxi.id}`);
-    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 801)).toBe(true);
+    // 19 Dec: his message stays in the chat.
+    expect(calls.some((call) => /^deleteMessages?$/.test(call.method) && JSON.stringify(call.payload).includes("801"))).toBe(false);
     const card = nextId;
     await bot.handleUpdate(tap(802, `m:c:e:${taxi.id}`, card));
     expect(JSON.stringify(calls.at(-1)?.payload)).toContain(`m:s:e:${taxi.id}:food`);
@@ -253,7 +254,23 @@ describe("10 Dec: the week card and a clean chat, through the bot", () => {
     expect(JSON.stringify(sent()[0].payload)).toContain("Change source");
   });
 
-  it("'replan my week': one card that taps and words move through its steps; his messages go once answered", async () => {
+  it("19 Dec: nothing he sends is deleted: words once answered, /today, a mistyped command", async () => {
+    calls.length = 0;
+    const bot = await botFor();
+    vi.setSystemTime(at("2026-12-19T05:30"));
+    state.script = [says("Good morning, sir.")];
+    await bot.handleUpdate(text(901, "good morning tony"));
+    await bot.handleUpdate(text(902, "/today"));
+    await bot.handleUpdate(text(903, "/todya"));
+    const removed = calls.filter((call) => /^deleteMessages?$/.test(call.method)).map((call) => JSON.stringify(call.payload));
+    for (const id of [901, 902, 903]) expect(removed.filter((payload) => new RegExp(`\\b${id}\\b`).test(payload))).toEqual([]);
+    // Nothing of his is waiting to be removed by the minute tick either.
+    expect(state.db.rows("chat_messages").filter((row) => row.incoming)).toEqual([]);
+    // Tony still answered each one.
+    expect(sent().length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("'replan my week': one card that taps and words move through its steps; his messages stay (19 Dec)", async () => {
     calls.length = 0;
     const course = task({ title: "Launch beginner and elementary course", due_at: "2026-12-09T12:00", priority: 2 });
     const broll = task({ title: "Shoot this kind of b-roll", due_at: "2026-12-07T19:30" });
@@ -269,7 +286,7 @@ describe("10 Dec: the week card and a clean chat, through the bot", () => {
     for (const data of ["wp:pick:0", "wp:mind", "wp:next"]) expect(JSON.stringify(sent()[0].payload)).toContain(data);
     const card = cardOf()!;
     expect(card).toBe(nextId);
-    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 501)).toBe(true);
+    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 501)).toBe(false);
 
     // A tap chooses a priority: the same card, the button ticked.
     calls.length = 0;
@@ -308,7 +325,7 @@ describe("10 Dec: the week card and a clean chat, through the bot", () => {
     const objected = markdownOf(edit);
     expect(objected).toMatch(/> Sir, \*\*Sat 10:00\*\* already has Write Telegram posts like Freya's Talking, and both are urgent\. Move Launch beginner and elementary course to \*\*Sat \d{2}:\d{2}\*\*\?$/);
     expect(objected).not.toContain("Both set for Saturday");
-    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 504)).toBe(true);
+    expect(calls.some((call) => call.method === "deleteMessage" && call.payload.message_id === 504)).toBe(false);
     const [move, keep] = keysOf(edit)[0];
     expect(move).toMatchObject({ text: expect.stringMatching(/^Move to Sat \d{2}:\d{2}$/), style: "primary" });
     expect(keep).toEqual({ text: "Keep both", callback_data: "wp:keep" });

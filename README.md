@@ -47,7 +47,8 @@ Spec: [docs/SPEC.md](docs/SPEC.md).
 | 2.7 | 17 Dec (screens approved 18:16, "that looks amazing ... push and upload"): the core alive on Today and Growth (a 3D particle sphere that turns, breathes and twinkles; a burst with each task done, brighter on a strong day, a ring that fills at level 10, 30 and 60); the nightly "Plan tomorrow" on Today (urgent, from the evening brief's time; streak bonus, −20 if missed); focus mode on Start (the core breathing in a ring that runs down the session, Pause, Done); the Week tab as the week at a glance (progress, priorities, each day, Plan with Tony); Tony's chat in the app draws bold and lists and offers Plan tomorrow / Plan my week in one tap; the Money card keeps its size on wide screens and shows his colours before any spending | Live since 17 Dec |
 | 2.8 | Tony in the app, planning (phase 5): Plan tomorrow (today's wrap-up, then the Big 3, each with a free time from his habits and routine and the reason) and Plan my week (the look back, priorities, last week's unfinished, the week, Finish) as cards under Tony's words in the chat; each tap is plain code, never the model; words or a voice note that set tomorrow's Big 3 get the card on Tony's answer; his voice notes show as voice notes (migration `0041_chat_cards.sql`) | Live since 17 Dec; database update `0041` to be run |
 | 2.9 | Money: "Repeats monthly" on a line he logs (salary day, fixed bills): it waits under Coming up on its day with Confirm, until logged again; a tap skips it this month or stops it. The savings goal: keep 10% to 50% of what comes in; kept by the month's last night (23:00), +50 Finance. Both live in `settings.budget` beside the budget (no database change) | Live since 17 Dec |
-| 2.10 | His evening, 17 Dec 21:21 ("where do I see the others?"): the Today card switches between Today, Tomorrow (the Big 3 first, the rest by time) and All (overdue, today, tomorrow, later, no date); a day in Week opens to all its tasks, and tasks with no time read "Any time", not 20:00; Telegram's "Pick tomorrow's Big 3" opens the mini app straight into Plan tomorrow (it opened the website); the pinned line reads "nothing due · 🕌 5/5 prayers" on a day with nothing due (not "0/0 done"); Today counts the open "Plan tomorrow"; the Big 3 card puts urgent work first, as its words say, and wraps long titles | Live since 17 Dec |
+| 2.10 | His evening, 17 Dec 21:21 ("where do I see the others?"): the Today card switches between Today, Tomorrow (the Big 3 first, the rest by time) and All (overdue, today, tomorrow, later, no date); a day in Week opens to all its tasks, and tasks with no time read "Any time", not 20:00; Telegram's "Pick tomorrow's Big 3" opens the mini app straight into Plan tomorrow (it opened the website); the pinned line reads "nothing due · 🕌 5/5 prayers" on a day with nothing due (not "0/0 done"); Today counts the open "Plan tomorrow"; the Big 3 card puts urgent work first, as its words say, and wraps long titles | Live since 19 Dec |
+| 2.11 | 19 Dec 05:25 ("he keep deleting my messages over and over again"): Tony never removes what he sends (words, voice notes, commands, the message an apology answers); only `/clean` or "clean the chat" sweeps the chat. Tony's model knows it, instead of saying "I can't delete your messages" | Live since 19 Dec |
 
 ## The game (Tony 2.0, phase 1)
 
@@ -460,12 +461,13 @@ own chat (Telegram answers `BUSINESS_PEER_INVALID`). The ☐/☑ buttons are the
 checklist.
 
 **Tidying.** Messages Tony will remove later are recorded in
-`chat_messages`; the minute tick deletes what is due.
+`chat_messages`; the minute tick deletes what is due. **Your own messages are
+never removed** (19 Dec): your words, voice notes and commands stay, answered
+or not. Only `/clean` (or "clean the chat"), which you ask for, sweeps them.
 
 | Message | Removed |
 |---------|---------|
-| Your commands (`/today`, `/help`, `/inbox`...) | as soon as Tony has handled them |
-| An apology, "I don't know that command", "my thinking is briefly unavailable", and your message that caused it | after 10 minutes (your voice notes are kept) |
+| An apology, "I don't know that command", "my thinking is briefly unavailable" (Tony's line only) | after 10 minutes |
 | `pong` | after 10 minutes |
 | `/help`, `/inbox`, `/app` replies | when you send the same command again |
 | The previous Today board | when a new one is sent |
