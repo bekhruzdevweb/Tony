@@ -133,6 +133,8 @@ export const POINTS = {
   prayer: 10,
   allPrayers: 20,
   prayerMiss: -15,
+  /** Minutes after a prayer's time ends in which telling Tony still counts in full (19 Dec: "I prayed asr" at 17:40, Maghrib from 17:36). */
+  prayerGrace: 30,
   /** In bed and up on time; every half hour late; no tap at all; the most one tap can lose. */
   sleepOnTime: 15,
   sleepLateStep: -10,

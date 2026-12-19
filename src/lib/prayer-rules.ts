@@ -21,6 +21,14 @@ export function prayerNamed(text: string): PrayerName | undefined {
   return NAMES.find(([, pattern]) => pattern.test(word))?.[0];
 }
 
+/** The prayers his words name, once each, in order ("I prayed asr broo" → Asr; "peshin va asrni o'qidim" → Dhuhr, Asr). */
+export function prayersIn(text: string | undefined): PrayerName[] {
+  const words = (text ?? "").toLowerCase().match(/[\p{L}]+/gu) ?? [];
+  // Uzbek endings ("asrni", "peshinni", "shomni") and Russian cases ("зухра") are read by their stem too.
+  const named = words.map((word) => prayerNamed(word) ?? prayerNamed(word.replace(/(ni|ini|da|dan|ga|ning|а|у|ом)$/u, "")));
+  return [...new Set(named.filter((name): name is PrayerName => name !== undefined))];
+}
+
 /**
  * Words the transcriber should know (17 Dec: his "Dhuhr" was heard as "Mai"): the prayers in Arabic and Uzbek, and
  * Tony's own words. Sent as the transcription prompt, which only steers spelling.

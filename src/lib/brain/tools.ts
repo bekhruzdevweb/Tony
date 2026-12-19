@@ -7,7 +7,7 @@ import { finishTask } from "../recurrence";
 import { getSettings } from "../settings";
 import { scheduleReminder, settleReminders } from "../reminders";
 import { ANYTIME_HOUR, MAX_TITLE_LENGTH, OPEN_STATUSES, URGENT_LADDER, type Task } from "../tasks";
-import { addMinutes, dayBounds, formatDue, parseLocalDateTime, toWholeMinute } from "../time";
+import { addMinutes, dayBounds, formatDue, formatTime, parseLocalDateTime, toWholeMinute } from "../time";
 import type { ToolDefinition } from "./model";
 import { taskLine, type ProjectRef } from "./prompt";
 import { decideReminder, findLink, givesTime, isDuplicateReminder, isLinkTask, isOverdue } from "./checks";
@@ -27,14 +27,14 @@ import { addCycleGoal, removeCycleGoal, setCycleGoalDone, startCycle } from "../
 import { weekNamed } from "../week-rules";
 import { flowAction, startFlow } from "../week-plan";
 import { clearBig3, setBig3 } from "../big3";
-import { prayerNamed } from "../prayer-rules";
+import { prayerNamed, prayersIn } from "../prayer-rules";
 import { plannedMatch } from "../logged-rules";
 import { saveMistake } from "../mistakes";
 import { addSubtasks, allDone, findSubtask, progress, removeSubtask, setSubtaskDone, subtasksFor } from "../subtasks";
 import { normalTag, normalTags, prefixTag, tagsFor } from "../tags";
 import { namesDay } from "./checks";
 import { habitFor, isHabit, streakLine } from "../habits";
-import { logExpense, logIncome, moneyForApp, onMove, spending } from "../game";
+import { gameState, logExpense, logIncome, moneyForApp, onMove, prayerWindow, revokeDone, spending } from "../game";
 import { EXPENSE_CATEGORIES, EXPENSE_NAMES, INCOME_SOURCES, som } from "../game-rules";
 
 const TIME = "YYYY-MM-DDTHH:MM";
@@ -212,8 +212,8 @@ export const TOOLS: ToolDefinition[] = [
   // His prayers (17 Dec): "I prayed Dhuhr" marks it the way its button does, for the same points.
   tool(
     "prayer",
-    "He says he prayed one of the five prayers (\"I prayed Dhuhr\", \"peshinni o'qidim\", \"помолился зухр\"): mark it done, exactly as the prayer's button does (Tony's code counts the points). name: Fajr, Dhuhr, Asr, Maghrib or Isha (Bomdod is Fajr, Peshin is Dhuhr, Shom is Maghrib, Xufton is Isha). day: yesterday only for last night's prayer said after midnight. One call per prayer he names.",
-    { name: { type: "string", enum: ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"] }, day: { type: "string", enum: ["today", "yesterday"] }, reply },
+    "He says he prayed one of the five prayers (\"I prayed Dhuhr\", \"peshinni o'qidim\", \"помолился зухр\"): mark it done, exactly as the prayer's button does (Tony's code counts the points, and shows him the result). name: the prayer HE NAMES, even when its time is over (Asr said during Maghrib is still Asr): Fajr, Dhuhr, Asr, Maghrib or Isha (Bomdod is Fajr, Peshin is Dhuhr, Shom is Maghrib, Xufton is Isha). action unmark: he has not prayed one that is marked (\"I haven't prayed Maghrib yet\"). day: yesterday only for last night's prayer said after midnight. One call per prayer he names.",
+    { name: { type: "string", enum: ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"] }, action: { type: "string", enum: ["mark", "unmark"] }, day: { type: "string", enum: ["today", "yesterday"] }, reply },
     ["name"],
   ),
   // The weekly planner (Phase P): the three to five outcomes he chooses for a week.
@@ -594,7 +594,10 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
         check("add_task", listed.error);
         const planned = plannedMatch(fields.patch.title, listed.data as Task[], now);
         if (planned) {
-          const { xp } = await finishTask(planned, "done", now);
+          // A repeating one whose open occurrence is from an earlier day (19 Dec: "Individual lesson (late)"): he did
+          // today's, so it counts on time.
+          const onTime = Boolean(planned.repeat_rule) && Boolean(planned.due_at) && localDate(new Date(planned.due_at!)) < localDate(now);
+          const { xp } = await finishTask(planned, "done", now, { onTime });
           return { ok: true, task_id: planned.id, task: planned.title, ticked_planned: true, ...(xp ? { points: xp.label } : {}), note: "It was on his list: ticked, with full points." };
         }
         const at = fields.dueAt && fields.dueAt.getTime() <= now.getTime() ? fields.dueAt : now;
@@ -1117,7 +1120,11 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
     }
 
     case "prayer": {
-      const name = prayerNamed(String(args.name ?? ""));
+      // His words decide which prayer (19 Dec: "I prayed asr broo", and another prayer was marked): the one he names.
+      const spoken = prayersIn(said);
+      let name = prayerNamed(String(args.name ?? ""));
+      if (spoken.length === 1) name = spoken[0];
+      else if (spoken.length > 1 && name && !spoken.includes(name)) return fail(`he named ${spoken.join(" and ")}, not ${name}`);
       if (!name) return fail("name must be Fajr, Dhuhr, Asr, Maghrib or Isha");
       // After midnight (before 05:00) his "today" is still the day before: last night's Isha is yesterday's.
       const day = args.day === "yesterday" ? localDate(addMinutes(now, -24 * 60)) : isNight(now) && name === "Isha" ? localDate(addMinutes(now, -24 * 60)) : localDate(now);
@@ -1126,11 +1133,27 @@ export async function runTool(name: string, args: Args, now = new Date(), said?:
       check("prayer", found.error);
       const task = ((found.data ?? []) as Task[])[0];
       if (!task) return fail(`no ${name} on his list for ${day}: prayer times are off or not fetched yet (/prayer)`);
-      if (task.status === "done") return { ok: true, prayer: name, note: "it was already marked" };
+      // Every answer carries the line Tony's code shows him (19 Dec: a bare "Well done, sir." hid which prayer it was).
+      if (args.action === "unmark") {
+        if (task.status !== "done") return { ok: true, prayer: name, line: `🕌 **${name}** was not marked`, note: "it was not marked" };
+        const reopened = await db.from("tasks").update({ status: "todo", completed_at: null }).eq("id", task.id);
+        check("prayer", reopened.error);
+        await revokeDone(task.id, now);
+        return { ok: true, prayer: name, unmarked: true, line: `🕌 ↩ **${name}** back to not prayed · its points are taken back` };
+      }
+      if (task.status === "done") return { ok: true, prayer: name, line: `🕌 **${name}** was already marked`, note: "it was already marked" };
       if (!OPEN_STATUSES.includes(task.status)) return fail(`${name} was taken off the list for ${day}`);
       if (new Date(task.due_at!).getTime() > now.getTime() + 5 * 60_000) return fail(`${name} is at ${formatDue(new Date(task.due_at!), now)}: its time has not come yet`);
+      const window = await prayerWindow(task as Task & { due_at: string });
+      const playing = Boolean(await gameState().catch(() => undefined));
       const { xp } = await finishTask(task, "done", now);
-      return { ok: true, prayer: name, marked: true, ...(xp ? { points: xp.label } : { note: "marked after its time had passed: it earns nothing now" }) };
+      const after = window.next ? `${window.next} began ${formatTime(window.closes)}` : `its time ended ${formatTime(window.closes)}`;
+      const line = xp
+        ? `🕌 ✓ **${name}** marked · ${xp.label}${xp.minutesLate !== undefined ? ` · told ${xp.minutesLate} min after its time (${after}), so it still counts${xp.missTakenBack ? " and the −15 is gone" : ""}` : ""}`
+        : playing && now.getTime() >= window.closes.getTime()
+          ? `🕌 ✓ **${name}** marked · after its time (${after}), so no points`
+          : `🕌 ✓ **${name}** marked`;
+      return { ok: true, prayer: name, marked: true, line, ...(xp ? { points: xp.label } : {}) };
     }
 
     case "big3": {

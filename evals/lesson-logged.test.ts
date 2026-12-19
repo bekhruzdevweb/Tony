@@ -123,6 +123,15 @@ describe("add_task with done", () => {
     expect(rows()[0].status).toBe("done");
   });
 
+  it("a repeating lesson whose open one is from yesterday: today's counts on time, not late", async () => {
+    const repeating = task("Individual lesson", "2026-12-17T16:00", { repeat_rule: "daily", duration_minutes: 60 });
+    const now = at("2026-12-18T17:25");
+    vi.setSystemTime(now);
+    const result = await runTool("add_task", { title: "Individual lesson", duration: 60, done: true }, now, "I finished my individual lesson");
+    expect(result).toMatchObject({ ok: true, task_id: repeating.id, ticked_planned: true, points: "+30 Work" });
+    expect(events().find((event) => event.key.startsWith(`done:${repeating.id}:`))).toMatchObject({ points: 30, reason: "Individual lesson" });
+  });
+
   it("a later day's lesson is left alone: today's goes in as done", async () => {
     task("Group A lesson", "2026-12-19T10:00");
     const now = at("2026-12-18T18:42");

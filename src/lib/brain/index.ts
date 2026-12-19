@@ -2,9 +2,10 @@ import "server-only";
 import { dayFromText } from "../schedule";
 import { progress, subtasksFor } from "../subtasks";
 import { EXPENSE_NAMES, INCOME_NAMES } from "../game-rules";
+import { describeChange, type HistoryEntry } from "../history-rules";
 import { clashGroupSentence, clashesWith, confirmationFor, freeOptions, latestMessage, needsDeepModel, recentReminderNote, savedMarks, type DoneAction, type Touch } from "./checks";
 import { env } from "../env";
-import { formatTime, formatWhen, localDate, parseLocalDateTime } from "../time";
+import { dayBounds, formatTime, formatWhen, localDate, parseLocalDateTime } from "../time";
 import { autoReceipt, dayLabel, slotQuestion, splitQuestion } from "../slot-text";
 import { joinedSay, placeTask } from "../slots";
 import { fullNote, soonestSlot } from "../smart-inbox";
@@ -71,6 +72,46 @@ function recentNote(row: { pending_note: string | null; pending_note_at: string 
   return Date.now() - new Date(row.pending_note_at).getTime() > NOTE_MINUTES * 60_000 ? undefined : row.pending_note;
 }
 
+/** Today's prayers, one line each: its time, and marked (when), not marked in time (−15), or not yet. */
+async function prayersToday(now: Date): Promise<string> {
+  const db = requireDb();
+  const { start, end } = dayBounds(now);
+  const today = localDate(now);
+  const [rows, events] = await Promise.all([
+    db.from("tasks").select("id, title, due_at, status, completed_at").eq("kind", "prayer").gte("due_at", start.toISOString()).lt("due_at", end.toISOString()).order("due_at"),
+    db.from("xp_events").select("key, points").like("key", `prayer:${today}:%`),
+  ]);
+  if (rows.error) throw new Error(rows.error.message);
+  const missed = new Set(((events.data ?? []) as { key: string; points: number }[]).filter((event) => event.points < 0).map((event) => event.key.split(":").slice(2).join(":")));
+  const list = (rows.data ?? []) as { title: string; due_at: string; status: string; completed_at: string | null }[];
+  return list
+    .map((row, index) => {
+      const at = new Date(row.due_at);
+      const next = list[index + 1];
+      const over = next && new Date(next.due_at).getTime() <= now.getTime();
+      const state =
+        row.status === "done"
+          ? `✓ marked${row.completed_at ? ` ${formatTime(new Date(row.completed_at))}` : ""}${missed.has(row.title) ? " (after its time; −15)" : ""}`
+          : missed.has(row.title)
+            ? "✗ not marked in time (−15)"
+            : at.getTime() > now.getTime()
+              ? "not yet"
+              : over
+                ? "its time is over, not marked"
+                : "now, not marked yet";
+      return `${row.title} ${formatTime(at)}: ${state}`;
+    })
+    .join("\n");
+}
+
+/** What changed in his tasks (prayers too) in the last three hours, from the record, newest first. */
+async function recentRecord(now: Date): Promise<string> {
+  const since = new Date(now.getTime() - 3 * 60 * 60_000).toISOString();
+  const { data, error } = await requireDb().from("task_history").select().gte("created_at", since).order("id", { ascending: false }).limit(12);
+  if (error) return "";
+  return ((data ?? []) as HistoryEntry[]).map((entry) => `${formatTime(new Date(entry.created_at))} ${describeChange(entry, now).replace(/\*\*/g, "")}`).join("\n");
+}
+
 async function loadContext(input: { message?: string; rejected?: string[]; now?: Date } = {}) {
   const db = requireDb();
   const [memory, tasks, projects, settings, habits, routine] = await Promise.all([
@@ -88,11 +129,16 @@ async function loadContext(input: { message?: string; rejected?: string[]; now?:
   const everything = tasks.data as Task[];
   // Prayers are not tasks to manage; the model gets today's times as one line instead.
   const openTasks = everything.filter((task) => task.kind !== "prayer");
-  const prayers = everything
-    .filter((task) => task.kind === "prayer" && task.due_at && localDate(new Date(task.due_at)) === localDate(new Date()))
-    .sort((a, b) => a.due_at!.localeCompare(b.due_at!))
-    .map((task) => `${task.title} ${formatTime(new Date(task.due_at!))}`)
-    .join(", ");
+  // Today's prayers with what happened to each (19 Dec: told only their times, Tony could not see that one was marked
+  // and another had been counted missed, and guessed).
+  const prayers = await prayersToday(input.now ?? new Date()).catch(() =>
+    everything
+      .filter((task) => task.kind === "prayer" && task.due_at && localDate(new Date(task.due_at)) === localDate(new Date()))
+      .sort((a, b) => a.due_at!.localeCompare(b.due_at!))
+      .map((task) => `${task.title} ${formatTime(new Date(task.due_at!))}`)
+      .join(", "),
+  );
+  const recent = await recentRecord(input.now ?? new Date()).catch(() => "");
   // What actually happened with each task's reminders, so Tony can answer
   // "you didn't remind me" from the record instead of guessing.
   const reminders = openTasks.length
@@ -114,6 +160,7 @@ async function loadContext(input: { message?: string; rejected?: string[]; now?:
     waiting: recentNote(settings.data as { pending_note: string | null; pending_note_at: string | null } | null),
     habits,
     prayers: prayers || undefined,
+    recent: recent || undefined,
     subtasks: await subtasksFor(openTasks.map((task) => task.id)),
     routine: routineLines(routine).join(" · "),
     // What is attached to each open task, so Tony can say what a task holds.
@@ -299,6 +346,8 @@ export async function think(
   // Money logged this turn, read back from the tool, for the receipt when tasks changed too (the model's own
   // "Noted, sir: +1.2m" goes with the other claims then).
   const moneyLines: string[] = [];
+  // A prayer marked or unmarked: the line Tony's code wrote, always shown (19 Dec: "Well done, sir." hid which one).
+  const prayerLines: string[] = [];
   const routineSet: { field: string; value: string | null; on?: boolean }[] = [];
   let proposal: { offerId: number; say: string } | undefined;
   const proposals: { offerId: number; say: string }[] = [];
@@ -415,6 +464,8 @@ export async function think(
             if (typeof points === "string") earned.set(touchedId, logged ? `${points} · not on your plan, so half` : points);
             doneUndo.push({ taskId: touchedId, created: logged });
           }
+          const prayerLine = (outcome as { line?: unknown }).line;
+          if (call.function.name === "prayer" && typeof prayerLine === "string") prayerLines.push(prayerLine);
           if (call.function.name === "report_mistake" && (outcome as { reported?: unknown }).reported === true) learned = "fix";
           if (call.function.name === "remember" && /^lesson:/i.test(String((outcome as { fact?: unknown }).fact ?? ""))) learned ??= "lesson";
           if (call.function.name === "expense") moneyLogged ||= args.action === "log" || args.action === "income";
@@ -806,6 +857,8 @@ export async function think(
     const lines = filed.map((label) => `💾 Kept in your library as **${label}** · get it back with /library or "send me ${label}"`).join("\n");
     reply = reply ? `${reply}\n${lines}` : lines;
   }
+  // A prayer marked or unmarked: the line from the record, never only "Well done, sir." (19 Dec).
+  if (prayerLines.length > 0) reply = [reply ? withoutClaims(reply) : undefined, ...prayerLines].filter(Boolean).join("\n");
   // A note he only repeated is confirmed quietly; a new note, a new layer or a new goal gets its receipt.
   const told = remembered.filter((note) => !note.quiet);
   if (told.length > 0 || forgotten.length > 0) {
@@ -830,7 +883,7 @@ export async function think(
   // The list with its ↩ buttons goes under these words (the bot adds it); nothing is undone until he taps.
   if (showUndo) reply = (reply && !claimsAction(reply) ? reply : undefined) || "No problem, sir. Tap ↩ on each one to put it back.";
   // Nothing was written, yet the words say it was: those words go.
-  const wroteSomething = changes.size > 0 || saved.length > 0 || remembered.length > 0 || forgotten.length > 0 || routineSet.length > 0 || ruleLines.length > 0 || sendItems.length > 0 || showRules || showUndo || proposal !== undefined || moneyLogged || learned !== undefined || tools.includes("media") || tools.includes("offer_task");
+  const wroteSomething = changes.size > 0 || saved.length > 0 || remembered.length > 0 || forgotten.length > 0 || routineSet.length > 0 || ruleLines.length > 0 || sendItems.length > 0 || showRules || showUndo || proposal !== undefined || moneyLogged || learned !== undefined || prayerLines.length > 0 || tools.includes("media") || tools.includes("offer_task");
   // "I'll learn from that" with nothing kept to learn from (19 Dec: "he's not listening"): those words go.
   if (!learned && remembered.length === 0 && reply && promisesToLearn(reply)) reply = withoutPromises(reply) || "Tell me what I got wrong, sir, and I'll fix what I can now.";
   if (!wroteSomething && reply && claimsAction(reply)) reply = withoutClaims(reply) || "Nothing has been changed yet, sir. Could you say that once more?";

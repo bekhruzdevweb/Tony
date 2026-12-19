@@ -27,7 +27,14 @@ const listOf = (lines: string[]) => ({ type: "list", items: lines.map((line) => 
  * caller's work.
  */
 
-export type Xp = { points: number; category: Category; label: string };
+export type Xp = {
+  points: number;
+  category: Category;
+  label: string;
+  /** A prayer told after its time ended, within the grace: how many minutes after, and whether its −15 was taken back. */
+  minutesLate?: number;
+  missTakenBack?: boolean;
+};
 
 const db = () => requireDb();
 
@@ -179,11 +186,11 @@ async function earnedToday(category: Category, day: string): Promise<number> {
 }
 
 /** A finished task's points (and the main priority's bonus), once per occurrence. */
-async function doneAward(task: Task, now: Date, logged = false): Promise<Xp | undefined> {
+async function doneAward(task: Task, now: Date, logged = false, onTime = false): Promise<Xp | undefined> {
   const today = localDate(now);
   const dueDay = task.due_at ? localDate(new Date(task.due_at)) : today;
   const category = await categoryFor(task);
-  const lateDays = Math.max(0, R.daysBetween(dueDay, today));
+  const lateDays = onTime ? 0 : Math.max(0, R.daysBetween(dueDay, today));
   const quick = now.getTime() - new Date(task.created_at).getTime() < R.QUICK_MINUTES * 60_000;
   const streak = R.streakDays(await activeDays(category, today), today);
   const raw = R.taskPoints({ minutes: task.duration_minutes, anytime: task.anytime, priority: task.priority, lateDays, streak, quick, logged });
@@ -199,13 +206,13 @@ async function doneAward(task: Task, now: Date, logged = false): Promise<Xp | un
  * Done or Skip, from any path (a button, his words, the app): called by finishTask with the task as it was. A skip
  * costs what the task would have earned, but nothing from Discipline. Never throws.
  */
-export async function onFinish(task: Task, how: "done" | "skipped", now = new Date(), options: { logged?: boolean } = {}): Promise<Xp | undefined> {
+export async function onFinish(task: Task, how: "done" | "skipped", now = new Date(), options: { logged?: boolean; onTime?: boolean } = {}): Promise<Xp | undefined> {
   try {
     if (task.status === "draft") return undefined;
     const state = await gameState();
     if (!state || localDate(now) < state.start) return undefined;
     if (isPrayer(task)) return how === "done" ? await prayed(task, state, now) : undefined;
-    if (how === "done") return await doneAward(task, now, options.logged);
+    if (how === "done") return await doneAward(task, now, options.logged, options.onTime);
     const dueDay = task.due_at ? localDate(new Date(task.due_at)) : localDate(now);
     // From before the game, or already counted as missed: skipping it now loses nothing more.
     if (task.due_at && new Date(task.due_at).getTime() < new Date(state.started_at).getTime()) return undefined;
@@ -276,11 +283,30 @@ function closesAt(prayer: { due_at: string }, sameDay: PrayerRow[], day: string)
 async function prayed(task: Task, state: GameState, now: Date): Promise<Xp | undefined> {
   if (!task.due_at || new Date(task.due_at).getTime() < new Date(state.started_at).getTime()) return undefined;
   const day = localDate(new Date(task.due_at));
-  if (now.getTime() >= closesAt(task as { due_at: string }, await prayersOf(day), day).getTime()) return undefined;
-  const counted = await award({ key: `prayer:${day}:${task.title}`, day, category: "faith", points: R.POINTS.prayer, reason: `Prayed ${task.title}`, taskId: task.id });
+  const closes = closesAt(task as { due_at: string }, await prayersOf(day), day).getTime();
+  const minutesLate = Math.max(0, Math.round((now.getTime() - closes) / 60_000));
+  // Told within the grace after its time ended (19 Dec: "I prayed asr broo" four minutes into Maghrib): it still
+  // counts in full, and the −15 the tick gave when its time ended is taken back. Later than that, it earns nothing.
+  if (now.getTime() >= closes + R.POINTS.prayerGrace * 60_000) return undefined;
+  const key = `prayer:${day}:${task.title}`;
+  let missTakenBack = false;
+  if (now.getTime() >= closes) {
+    const removed = await db().from("xp_events").delete().eq("key", key).lt("points", 0).select("id");
+    missTakenBack = ((removed.data ?? []) as unknown[]).length > 0;
+  }
+  const counted = await award({ key, day, category: "faith", points: R.POINTS.prayer, reason: now.getTime() >= closes ? `Prayed ${task.title} (told ${minutesLate} min after)` : `Prayed ${task.title}`, taskId: task.id });
   if (!counted) return undefined;
   if ((await countLike(`prayer:${day}:%`, { positive: true })) >= 5) await award({ key: `prayers:${day}`, day, category: "faith", points: R.POINTS.allPrayers, reason: "All five prayers on time" });
-  return { points: R.POINTS.prayer, category: "faith", label: R.pointsLabel(R.POINTS.prayer, "faith") };
+  return { points: R.POINTS.prayer, category: "faith", label: R.pointsLabel(R.POINTS.prayer, "faith"), ...(now.getTime() >= closes ? { minutesLate, missTakenBack } : {}) };
+}
+
+/** When a prayer's time ends (the next one starts; Isha's at 05:00), and the prayer that comes next. */
+export async function prayerWindow(task: { title: string; due_at: string }): Promise<{ closes: Date; next?: string }> {
+  const day = localDate(new Date(task.due_at));
+  const rows = await prayersOf(day);
+  const at = new Date(task.due_at).getTime();
+  const next = rows.find((row) => new Date(row.due_at).getTime() > at);
+  return { closes: closesAt(task, rows, day), ...(next ? { next: next.title } : {}) };
 }
 
 /** Yesterday's and today's prayers whose time to be marked has passed without a mark: −15 Faith each. */

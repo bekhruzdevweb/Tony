@@ -52,13 +52,13 @@ describe("marking a prayer in words", () => {
     prayer("Asr", "2026-12-17T15:20");
     const now = at("2026-12-17T12:40");
     vi.setSystemTime(now);
-    expect(await runTool("prayer", { name: "Peshin" }, now)).toEqual({ ok: true, prayer: "Dhuhr", marked: true, points: "+10 Faith" });
+    expect(await runTool("prayer", { name: "Peshin" }, now)).toEqual({ ok: true, prayer: "Dhuhr", marked: true, points: "+10 Faith", line: "🕌 ✓ **Dhuhr** marked · +10 Faith" });
     expect((state.db.rows("tasks") as { id: number; status: string }[]).find((row) => row.id === dhuhr.id)!.status).toBe("done");
     expect(events().find((event) => event.key === "prayer:2026-12-17:Dhuhr")).toMatchObject({ points: 10, category: "faith" });
-    expect(await runTool("prayer", { name: "Dhuhr" }, now)).toEqual({ ok: true, prayer: "Dhuhr", note: "it was already marked" });
+    expect(await runTool("prayer", { name: "Dhuhr" }, now)).toEqual({ ok: true, prayer: "Dhuhr", note: "it was already marked", line: "🕌 **Dhuhr** was already marked" });
     expect(await runTool("prayer", { name: "Asr" }, now)).toMatchObject({ ok: false, error: expect.stringContaining("its time has not come yet") });
-    // Fajr after its time closed (Dhuhr began): marked, earning nothing now.
-    expect(await runTool("prayer", { name: "Bomdod" }, now)).toEqual({ ok: true, prayer: "Fajr", marked: true, note: "marked after its time had passed: it earns nothing now" });
+    // Fajr told 31 minutes after its time ended (Dhuhr began 12:09), past the half hour's grace: marked, earning nothing.
+    expect(await runTool("prayer", { name: "Bomdod" }, now)).toEqual({ ok: true, prayer: "Fajr", marked: true, line: "🕌 ✓ **Fajr** marked · after its time (Dhuhr began 12:09), so no points" });
     expect(await runTool("prayer", { name: "lunch" }, now)).toMatchObject({ ok: false });
   });
 
@@ -66,6 +66,6 @@ describe("marking a prayer in words", () => {
     prayer("Isha", "2026-12-17T18:40");
     const now = at("2026-12-18T00:30");
     vi.setSystemTime(now);
-    expect(await runTool("prayer", { name: "Xufton" }, now)).toEqual({ ok: true, prayer: "Isha", marked: true, points: "+10 Faith" });
+    expect(await runTool("prayer", { name: "Xufton" }, now)).toEqual({ ok: true, prayer: "Isha", marked: true, points: "+10 Faith", line: "🕌 ✓ **Isha** marked · +10 Faith" });
   });
 });

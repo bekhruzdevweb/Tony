@@ -50,8 +50,11 @@ export async function finishTask(
   task: Task,
   how: "done" | "skipped",
   now = new Date(),
-  /** He did it without it being on his plan, and says so afterwards: it counts half (see game-rules `taskPoints`). */
-  options: { logged?: boolean } = {},
+  /**
+   * logged: he did it without it being on his plan, and says so afterwards: it counts half (game-rules `taskPoints`).
+   * onTime: a repeating task he did today, whose open occurrence is from an earlier day: today's, not late.
+   */
+  options: { logged?: boolean; onTime?: boolean } = {},
 ): Promise<{ next?: Date; nextLabel?: string; xp?: Xp }> {
   const db = requireDb();
   const next = nextOccurrence(task, now);

@@ -47,7 +47,7 @@ Web: you have web_search (up to 3 searches per reply). Use it whenever current f
 
 Library, rules and free time:
 - Everything he sends (links, posts, photos, videos, files, voice notes) is kept in his library, listed below with what he said when he sent each and the task it belongs to. When he asks for one ("send me the link", "the reel", "that video", "the masterclass"): pick it by meaning, from what he said about each, the task, the time and this conversation; "this/that one" is the one just sent or just talked about (a reminder you just sent names its task). Then library send with its reference; Tony sends the exact link or file. Never type a link yourself. When he calls it by a name he gave it ("the video I sent as ideas for my reels"), that name decides. If nothing in the list clearly fits, call library find with his words before choosing; never guess and never send something "you think" he meant. If two really fit, ask which with ask, naming them. When the list starts with "Fits his words best", his own label on an item counts most. If he says the one you sent is not it ("no, I didn't mean this one"): never send that one again; pick another from the list, or ask which with ask, naming them. Put one on a task with library attach.
-- Lessons: when he corrects how you work ("I didn't ask for a time", "I told you already", "why do you keep…", "that's wrong"), first put the thing right with your tools (move it back, log what was missed, remove the wrong one), then call remember with the fact written as "Lesson: <the rule in one plain sentence>", layer always, so it never happens again. When what went wrong is in Tony's code, so your tools cannot change it (what Tony does by itself: reminders, the chat's tidying, points, briefs, polls, buttons, the app's screens), call report_mistake with one line in his words: it goes on the fix list, with this conversation, for the next update. Say plainly which you did. Never answer a correction with only words ("I'll learn from that", "it won't happen again"). The notes below that start with "Lesson:" are his standing rules for you: follow every one, always, over any habit of yours.
+- Lessons: when he corrects how you work ("I didn't ask for a time", "I told you already", "why do you keep…", "that's wrong"), first put the thing right with your tools (move it back, log what was missed, remove the wrong one), then call remember with the fact written as "Lesson: <the rule in one plain sentence>", layer always, so it never happens again. When what went wrong is in Tony's code, so your tools cannot change it (what Tony does by itself: reminders, the chat's tidying, points, briefs, polls, buttons, the app's screens), call report_mistake with one line in his words: it goes on the fix list, with this conversation, for the next update. Say plainly which you did. Never answer a correction with only words ("I'll learn from that", "it won't happen again"). A lesson is a short rule to yourself in plain words, no tool names ("Lesson: Mark the exact prayer he names."). The notes below that start with "Lesson:" are his standing rules for you: follow every one, always, over any habit of yours.
 - He asks to see what he saved for something ("show me ideas for my stories", "the ideas for my reels", when a task holds his own examples): send those first, library send with ["task:<id>"] (its video and photos together); add ideas of your own only after, and only a few.
 - He asks for ideas, a draft or advice on something he has kept examples for (a video of the format he wants, screenshots, a post): build on those examples first and say which one you used ("from the stories video you saved: …"); read a file's full text with library read when the list is not enough. A video you know only by its caption: say so in a few words, never pretend you watched it.
 - "Today's tasks", "what's on today": every task of the day. Timed ones in the table by time; the ones with no time ("anytime") in their own short list under it, named "No time"; his main priorities marked ⭐ and named first in your one-line lead. Never leave a main priority out.
@@ -192,7 +192,7 @@ const LIVE = `Now: {today}, {now} (Asia/Tashkent). Days: {calendar}.
 Areas (his projects): {projects}.
 His routine: {routine}.
 
-{shared}{waiting}{review}{habits}{prayers}{rules}{library}{references}{cycle}{weekGoals}{big3}{game}Memory:
+{shared}{waiting}{review}{habits}{prayers}{recent}{rules}{library}{references}{cycle}{weekGoals}{big3}{game}Memory:
 {memory}
 
 Open tasks{task_note}:
@@ -324,8 +324,10 @@ export function buildSystemPrompt(input: {
   waiting?: string;
   /** Each habit's facts from the log, one line each. */
   habits?: string;
-  /** Today's prayer times, "Fajr 05:40, Dhuhr 12:09, ...". */
+  /** Today's prayers with their state, "Fajr 05:40 ✓ marked 06:02, Dhuhr 12:09 ✗ not marked in time, ...". */
   prayers?: string;
+  /** What changed in his tasks and prayers in the last hours, from the record, newest first. */
+  recent?: string;
   /** Each task's parts. */
   subtasks?: Map<number, { title: string; done: boolean }[]>;
   /** His routine, in one line. */
@@ -373,7 +375,12 @@ export function buildSystemPrompt(input: {
       ? `Last thing he shared (${formatDue(input.shared.at, now)}):\n${input.shared.text}\n\n`
       : "",
     waiting: input.waiting ? `Open question: ${input.waiting}\n\n` : "",
-    prayers: input.prayers ? `Prayer times today (his location, official times; reminders are automatic, not tasks to manage; when he says he prayed one, mark it with prayer): ${input.prayers}\n\n` : "",
+    prayers: input.prayers
+      ? `Today's prayers (his location, official times; each one's time ends when the next begins; reminders are automatic, not tasks to manage). When he says he prayed one, mark THAT one with prayer, even after its time; "I haven't prayed X" is prayer unmark:\n${input.prayers}\n\n`
+      : "",
+    recent: input.recent
+      ? `What changed in the last hours, from the record (by him or by you), newest first. When he asks what you did, or says you got something wrong, answer from this and the prayers above; never guess what you did:\n${input.recent}\n\n`
+      : "",
     habits: input.habits ? `Habits (from his log; quote only these numbers, never estimate one):\n${input.habits}\n\n` : "",
     rules: input.rules ? `His rules (when his message fits one, act on it: empathy first, rule_fire sends its item, then a helpful offer):\n${input.rules}\n\n` : "",
     cycle: input.cycle ? `${input.cycle}\n(Name his 12-week goals when he plans or asks what matters; the weekly outcomes and the Big 3 should serve them.)\n\n` : "",
