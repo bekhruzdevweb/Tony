@@ -288,7 +288,7 @@ function Big3Card({ card, live, busy, onAnswer }: CardProps<"big3">) {
                 <button type="button" onClick={() => toggle(option.id)} aria-pressed={order >= 0} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left">
                   <Tick on={order >= 0} number={order >= 0 ? order + 1 : undefined} />
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-[15.5px] font-medium">{option.title}</span>
+                    <span className="line-clamp-2 text-[15.5px] leading-5 font-medium">{option.title}</span>
                     <span className="text-[13px] text-secondary">
                       {[option.area, option.minutes ? hours(option.minutes) : null].filter(Boolean).join(" · ")}
                       {option.urgent && <span className="font-semibold text-loss"> · urgent</span>}

@@ -1102,6 +1102,15 @@ describe("Layered memory: this week, this month, always", () => {
     expect(board).not.toContain("Good morning");
     expect(state.db.rows("settings")[0].today_message_day).toBe("2026-11-22");
   });
+  it("17 Dec: a day with nothing due reads \"nothing due\" and its prayers on the pinned line, not \"0/0 done\"", async () => {
+    for (const [title, clock, done] of [["Fajr", "06:51", true], ["Dhuhr", "12:53", true], ["Asr", "15:48", false]] as const) {
+      task({ title, kind: "prayer", due_at: `2026-11-22T${clock}`, ...(done ? { status: "done", completed_at: at(`2026-11-22T${clock}`).toISOString() } : {}) });
+    }
+    const { boardView } = await import("../src/lib/today-board");
+    expect((await boardView(at("2026-11-22T16:00"))).status).toBe("Today · nothing due · 🕌 2/3 prayers");
+    task({ title: "Post stories", due_at: "2026-11-22T18:00" });
+    expect((await boardView(at("2026-11-22T16:00"))).status).toBe("Today · 0/1 done");
+  });
   it("10 Dec: the new morning takes yesterday's unanswered reminders and questions with it; today's stay", async () => {
     vi.setSystemTime(at("2026-11-22T08:00"));
     task({ title: "Call the bank", due_at: "2026-11-21T13:00" });

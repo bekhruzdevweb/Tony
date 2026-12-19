@@ -134,8 +134,9 @@ export async function runSmartJobs(bot: Bot, chatId: number, settings: Settings,
         const tomorrow = localDate(new Date(now.getTime() + 24 * 60 * 60_000));
         const chosen = await requireDb().from("tasks").select("id", { count: "exact", head: true }).eq("big3_on", tomorrow);
         if ((chosen.count ?? 0) >= 3) return;
-        const url = settings.app_url?.startsWith("https://") ? settings.app_url : undefined;
-        await send(bot, chatId, "🎯 Sir, which **three** make tomorrow a success? Tell me, or pick them in the app.", url ? [[{ text: "Pick tomorrow's Big 3", data: `url:${url}` }]] : [], { silent: true });
+        // The mini app itself (17 Dec: a plain link opened the website), straight into planning tomorrow in the chat.
+        const url = settings.app_url?.startsWith("https://") ? `${settings.app_url.replace(/\/$/, "")}/?tab=tony&plan=tomorrow` : undefined;
+        await send(bot, chatId, "🎯 Sir, which **three** make tomorrow a success? Tell me, or pick them in the app.", url ? [[{ text: "Pick tomorrow's Big 3", data: `web:${url}` }]] : [], { silent: true });
         await notify("big3_pick", now);
         sent++;
       });

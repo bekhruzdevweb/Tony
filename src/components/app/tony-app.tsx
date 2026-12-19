@@ -6,7 +6,7 @@ import { WeekTab, type PlanAction } from "./week-plan";
 import { GrowthScreen } from "./growth";
 import { MoneyScreen, type MoneyAction } from "./money";
 import { TodayScreen } from "./today";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AppState } from "@/lib/app-types";
 import type { Task } from "@/lib/tasks";
 import { formatTime } from "@/lib/time";
@@ -97,7 +97,7 @@ const readTheme = (): Theme => {
   return saved === "dark" || saved === "system" ? saved : "light";
 };
 
-export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab?: string }) {
+export function TonyApp({ initial, initialTab, initialPlan }: { initial: AppState; initialTab?: string; initialPlan?: string }) {
   const tony = useTony(initial);
   const { state, act, say, toast, signedOut } = tony;
   // "?tab=week" (the Sunday invitation's button) opens the Week tab; any of the five can be opened so.
@@ -177,6 +177,28 @@ export function TonyApp({ initial, initialTab }: { initial: AppState; initialTab
     if (result.ok) haptic("success");
     return result.ok;
   };
+
+  // Opened from Telegram's "Pick tomorrow's Big 3" (17 Dec: it opened the website): the mini app, straight into
+  // planning tomorrow in the chat, unless tomorrow is planned or a planning card from the last half hour waits there.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current || initialPlan !== "tomorrow") return;
+    opened.current = true;
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("plan");
+      window.history.replaceState(null, "", url);
+    } catch {
+      // The address stays as it was; the guard below still keeps a second start away.
+    }
+    const last = [...initial.messages].reverse().find((message) => message.role === "tony" && message.card);
+    const waiting = last?.card && !last.card.sealed && (last.card.kind === "wrapup" || last.card.kind === "big3") && Date.now() - Date.parse(last.created_at) < 30 * 60_000;
+    if (initial.game?.tomorrowPlanned || waiting) return;
+    // After the first paint, so the chat is on screen when the planning starts.
+    setTimeout(() => void plan("tomorrow"), 0);
+    // Once, when the app opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const voice = async (audio: Blob, seconds = 0) => {
     try {

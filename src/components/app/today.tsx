@@ -88,19 +88,7 @@ export function TodayScreen(props: ScreenProps & Extra) {
             {game && <WeekStrip game={game} today={today} />}
             <FocusCard tasks={timed.filter((task) => task.kind !== "prayer")} today={today} worth={worth} areaName={(task) => areaOf(task)?.name} onToggle={onToggle} onStart={(task) => (onStart(task), setFocus({ task, at: Date.now() }))} />
 
-            <section className={`${CARD} py-1.5`} aria-label="Today">
-              <div className="flex items-baseline justify-between px-[18px] pt-3 pb-1.5">
-                <h2 className="text-[20px] font-bold tracking-[-0.3px]">Today</h2>
-                <span className="text-[14px] text-secondary">{list.length === 0 ? "nothing yet" : left === 0 ? "all done" : `${left} left`}</span>
-              </div>
-              <ul>
-                {game && <PlanRow game={game} now={now} onPlan={props.onPlanTomorrow} />}
-                {list.map((task) => (
-                  <DayRow key={task.id} task={task} now={now} points={isOpen(task) ? worth(task).points : earned.get(task.id)} onOpen={onOpen} onToggle={onToggle} />
-                ))}
-              </ul>
-              <QuickAdd onSheet={() => onAdd({ day: today })} onSend={onQuickAdd} />
-            </section>
+            <TaskLists state={state} now={now} list={list} left={left} worth={worth} earned={earned} onOpen={onOpen} onToggle={onToggle} onAdd={onAdd} onQuickAdd={onQuickAdd} onPlan={props.onPlanTomorrow} />
 
             {carried.length > 0 && (
               <Folded title="Overdue" count={carried.length} tone="loss" hint="Left over from earlier days. Done late, a task pays half." actions={
@@ -159,14 +147,14 @@ export function TodayScreen(props: ScreenProps & Extra) {
 }
 
 /** One task of the day (the mockup's row): its circle, its time, its name, and what it is worth or earned. */
-function DayRow({ task, now, points, overdue, after, onOpen, onToggle }: { task: Task; now: Date; points?: number; overdue?: boolean; after?: ReactNode; onOpen: (task: Task) => void; onToggle: (task: Task) => void }) {
+export function DayRow({ task, now, points, overdue, label, after, onOpen, onToggle }: { task: Task; now: Date; points?: number; overdue?: boolean; label?: string; after?: ReactNode; onOpen: (task: Task) => void; onToggle: (task: Task) => void }) {
   const actions = useContext(RowActionsContext);
   const pressed = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const longPressed = useRef(false);
   const done = !isOpen(task);
   const due = task.due_at ? new Date(task.due_at) : undefined;
   const day = due ? localDate(due) : undefined;
-  const time = !due ? "" : overdue && day !== localDate(now) ? fmt(due, { day: "numeric", month: "short" }) : task.anytime ? "Any" : formatTime(due);
+  const time = label ?? (!due ? "" : overdue && day !== localDate(now) ? fmt(due, { day: "numeric", month: "short" }) : task.anytime ? "Any" : formatTime(due));
   const ring = task.priority === 1 ? "var(--p1)" : task.priority === 2 ? "var(--p2)" : undefined;
   const parts = actions?.parts(task.id) ?? [];
 
@@ -197,7 +185,7 @@ function DayRow({ task, now, points, overdue, after, onOpen, onToggle }: { task:
       </button>
       <div className="flex min-w-0 flex-1 items-center gap-2 border-b border-hairline pr-[18px]">
         <button type="button" onClick={() => (longPressed.current ? (longPressed.current = false) : onOpen(task))} className="flex min-h-[50px] min-w-0 flex-1 items-center gap-2.5 py-2 text-left">
-          {time && <span className={`w-[46px] shrink-0 text-[15px] font-semibold tabular-nums ${done ? "text-secondary" : overdue ? "text-loss" : "text-ink"} ${task.anytime && !overdue ? "text-[13px] font-medium text-secondary" : ""}`}>{time}</span>}
+          {time && <span className={`${label ? "min-w-[46px] whitespace-nowrap" : "w-[46px]"} shrink-0 text-[15px] font-semibold tabular-nums ${done ? "text-secondary" : overdue ? "text-loss" : "text-ink"} ${(task.anytime || label) && !overdue ? "text-[13px] font-medium text-secondary" : ""}`}>{time}</span>}
           <span className={`min-w-0 flex-1 truncate text-[15px] ${done ? "text-secondary line-through" : "text-ink"}`}>{task.title}</span>
           {task.status === "in_progress" && <span className="shrink-0 rounded-full bg-primary-soft px-2 py-px text-[11.5px] font-semibold text-primary-ink">Started</span>}
           {parts.length > 0 && <span className="shrink-0 text-[12px] text-secondary tabular-nums">{parts.filter((part) => part.done).length}/{parts.length}</span>}
@@ -209,16 +197,142 @@ function DayRow({ task, now, points, overdue, after, onOpen, onToggle }: { task:
   );
 }
 
+type ListView = "today" | "tomorrow" | "all";
+
+/**
+ * His tasks, not only today's (17 Dec, 21:21: "I'm seeing the three big tasks, but what about the others? Where do I
+ * see them?"): Today; Tomorrow, the Big 3 first and the rest by time; and All, everything open by when it is due,
+ * the ones with no date last. Each row ticks and opens as on Today.
+ */
+function TaskLists(props: {
+  state: ScreenProps["state"];
+  now: Date;
+  list: Task[];
+  left: number;
+  worth: (task: Task) => { points: number };
+  earned: Map<number, number>;
+  onOpen: (task: Task) => void;
+  onToggle: (task: Task) => void;
+  onAdd: ScreenProps["onAdd"];
+  onQuickAdd: (text: string) => Promise<void>;
+  onPlan?: () => void;
+}) {
+  const { state, now, list, left, worth, earned, onOpen, onToggle, onAdd, onQuickAdd, onPlan } = props;
+  const [view, setView] = useState<ListView>("today");
+  const today = localDate(now);
+  const tomorrow = shiftDay(today, 1);
+  const game = state.game ?? null;
+  const dayOf = (task: Task) => (task.due_at ? localDate(new Date(task.due_at)) : null);
+  const shown = (task: Task) => task.kind !== "prayer" && task.status !== "dropped" && task.status !== "skipped";
+  const big3 = (task: Task) => task.big3_on === tomorrow;
+  const nextDay = state.tasks.filter((task) => shown(task) && dayOf(task) === tomorrow).sort((a, b) => Number(big3(b)) - Number(big3(a)) || byClock(a, b));
+  const open = state.tasks.filter((task) => isOpen(task) && task.kind !== "prayer");
+  // Tonight's planning counts as one of today's (21:02: "nothing yet" stood over the open "Plan tomorrow").
+  const planning = Boolean(game && !game.tomorrowPlanned && formatTime(now) >= (game.planAt ?? "21:00"));
+  const todayLeft = left + (planning ? 1 : 0);
+  const counts: Record<ListView, number> = { today: todayLeft, tomorrow: nextDay.filter(isOpen).length, all: open.length };
+  const status = view === "today" ? (list.length === 0 && !planning ? "nothing planned" : todayLeft === 0 ? "all done" : `${todayLeft} left`) : view === "tomorrow" ? `${nextDay.filter(big3).length} of 3 Big 3` : `${open.length} open`;
+
+  const groups: { title: string; tasks: Task[]; label?: (task: Task) => string | undefined; overdue?: boolean }[] =
+    view === "all"
+      ? [
+          { title: "Overdue", tasks: open.filter((task) => dayOf(task) !== null && dayOf(task)! < today).sort(byDue), overdue: true },
+          { title: "Today", tasks: open.filter((task) => dayOf(task) === today).sort(byClock) },
+          { title: "Tomorrow", tasks: open.filter((task) => dayOf(task) === tomorrow).sort(byClock) },
+          { title: "Later", tasks: open.filter((task) => dayOf(task) !== null && dayOf(task)! > tomorrow).sort(byDue), label: (task: Task) => fmt(new Date(task.due_at!), { weekday: "short", day: "numeric" }) },
+          { title: "No date", tasks: open.filter((task) => dayOf(task) === null).sort((a, b) => a.created_at.localeCompare(b.created_at)) },
+        ].filter((group) => group.tasks.length > 0)
+      : [];
+  const big3Chip = <span className="shrink-0 rounded-full bg-primary-soft px-2 py-px text-[11.5px] font-semibold text-primary-ink">Big 3</span>;
+
+  return (
+    <section className={`${CARD} py-1.5`} aria-label="Tasks">
+      <div className="flex items-center justify-between gap-3 px-[18px] pt-3 pb-2">
+        <div className="grid flex-1 grid-cols-3 rounded-[10px] bg-[color-mix(in_srgb,var(--secondary)_14%,transparent)] p-0.5" role="tablist" aria-label="Which tasks">
+          {(["today", "tomorrow", "all"] as const).map((option) => (
+            <button key={option} type="button" role="tab" aria-selected={view === option} onClick={() => (haptic("select"), setView(option))} className={`flex h-8 items-center justify-center gap-1.5 rounded-[8px] text-[13.5px] font-semibold ${view === option ? "bg-background shadow-sm" : "text-secondary"}`}>
+              {option === "today" ? "Today" : option === "tomorrow" ? "Tomorrow" : "All"}
+              {counts[option] > 0 && <span className={`text-[12px] tabular-nums ${view === option ? "text-secondary" : "opacity-70"}`}>{counts[option]}</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="px-[18px] pb-1 text-[13px] text-secondary">{view === "today" ? fmt(now, { weekday: "long", day: "numeric", month: "long" }) : view === "tomorrow" ? fmt(new Date(`${tomorrow}T12:00:00+05:00`), { weekday: "long", day: "numeric", month: "long" }) : "Everything open, by when it is due"} · {status}</p>
+
+      {view === "today" && (
+        <>
+          <ul>
+            {game && <PlanRow game={game} now={now} onPlan={onPlan} />}
+            {list.map((task) => (
+              <DayRow key={task.id} task={task} now={now} points={isOpen(task) ? worth(task).points : earned.get(task.id)} onOpen={onOpen} onToggle={onToggle} />
+            ))}
+          </ul>
+          <QuickAdd onSheet={() => onAdd({ day: today })} onSend={onQuickAdd} />
+        </>
+      )}
+
+      {view === "tomorrow" && (
+        <>
+          <ul>
+            {game && !game.tomorrowPlanned && <PlanRow game={game} now={now} onPlan={onPlan} always />}
+            {nextDay.map((task) => (
+              <DayRow key={task.id} task={task} now={now} points={isOpen(task) ? worth(task).points : undefined} after={big3(task) ? big3Chip : undefined} onOpen={onOpen} onToggle={onToggle} />
+            ))}
+            {nextDay.length === 0 && <li className="px-[18px] py-3 text-[15px] text-secondary">Nothing on tomorrow yet.</li>}
+          </ul>
+          <AddRow label="Add for tomorrow" onAdd={() => onAdd({ day: tomorrow })} />
+        </>
+      )}
+
+      {view === "all" && (
+        <>
+          {groups.map((group) => (
+            <div key={group.title}>
+              <p className={`flex items-baseline justify-between px-[18px] pt-3 pb-0.5 text-[13px] font-semibold ${group.overdue ? "text-loss" : "text-secondary"}`}>
+                <span>{group.title}</span>
+                <span className="font-normal tabular-nums">{group.tasks.length}</span>
+              </p>
+              <ul>
+                {group.tasks.map((task) => (
+                  <DayRow key={task.id} task={task} now={now} overdue={group.overdue} label={group.label?.(task)} points={worth(task).points} after={big3(task) && dayOf(task) === tomorrow ? big3Chip : undefined} onOpen={onOpen} onToggle={onToggle} />
+                ))}
+              </ul>
+            </div>
+          ))}
+          {groups.length === 0 && <p className="px-[18px] py-3 text-[15px] text-secondary">Nothing open. A clear list, sir.</p>}
+          <AddRow label="New task" onAdd={() => onAdd()} />
+        </>
+      )}
+    </section>
+  );
+}
+
+const byDue = (a: Task, b: Task) => (a.due_at ?? "~").localeCompare(b.due_at ?? "~") || a.id - b.id;
+
+/** A list's last row: the form for a new task. */
+export function AddRow({ label, onAdd }: { label: string; onAdd: () => void }) {
+  return (
+    <button type="button" onClick={() => (haptic("select"), onAdd())} className="flex h-12 w-full items-center gap-1 pr-3 pl-[7px] text-left text-[15px] font-medium text-primary">
+      <span className="grid size-11 shrink-0 place-items-center">
+        <svg viewBox="0 0 22 22" className="size-[22px]" aria-hidden>
+          <path d="M11 5v12M5 11h12" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
+        </svg>
+      </span>
+      {label}
+    </button>
+  );
+}
+
 /**
  * The nightly "Plan tomorrow" (17 Dec: "daily planning is a task which repeats every single day ... high priority,
  * and I do it in the evening"): from its time until tomorrow's Big 3 are chosen, like a task with the urgent ring.
  * Worth the planning points with the streak's bonus (planning night after night builds Discipline); missing it by
  * 23:00 costs Discipline. A tap plans tomorrow with Tony.
  */
-function PlanRow({ game, now, onPlan }: { game: NonNullable<ScreenProps["state"]["game"]>; now: Date; onPlan?: () => void }) {
+function PlanRow({ game, now, onPlan, always }: { game: NonNullable<ScreenProps["state"]["game"]>; now: Date; onPlan?: () => void; always?: boolean }) {
   const at = game.planAt ?? "21:00";
   const done = game.tomorrowPlanned === true;
-  if (!done && formatTime(now) < at) return null;
+  if (!done && !always && formatTime(now) < at) return null;
   const streak = game.planStreak ?? 0;
   const points = Math.round(POINTS.plan * streakFactor(done ? streak : streak + 1));
   return (

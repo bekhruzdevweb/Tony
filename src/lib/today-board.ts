@@ -179,7 +179,17 @@ export async function boardView(day: Date): Promise<Board> {
   // The day's own count, and what is overdue apart (10 Dec: "Today · 0/17 done" counted 17 overdue tasks as today's,
   // so every day began looking lost).
   const dayTotal = timed.length + done.length;
-  const counted = `${done.length}/${dayTotal} done${carried.length ? ` · ${carried.length} overdue` : ""}`;
+  // A day with nothing due read "Today · 0/0 done" (17 Dec) while the evening review said "Done today · 5": the
+  // prayers then stand for the day.
+  const seen = new Set<number>();
+  const prayers = [...(openRows.data as Task[]), ...(finishedRows.data as Task[])].filter((task) => {
+    const due = task.due_at ? new Date(task.due_at).getTime() : NaN;
+    if (task.kind !== "prayer" || seen.has(task.id) || !(due >= start.getTime() && due < end.getTime()) || task.status === "dropped") return false;
+    seen.add(task.id);
+    return true;
+  });
+  const prayed = prayers.length ? ` · 🕌 ${prayers.filter((task) => task.status === "done").length}/${prayers.length} prayers` : "";
+  const counted = dayTotal === 0 ? `nothing due${carried.length ? ` · ${carried.length} overdue` : prayed}` : `${done.length}/${dayTotal} done${carried.length ? ` · ${carried.length} overdue` : ""}`;
   const status = `Today · ${counted}`;
   const html = [`<b>📋 ${esc(shortDay(day))}</b>`, i(counted), ...(game ? [i(game.line)] : []), ...(morning || focusText || headerLines.length ? ["", [morning ? "Good morning, sir." : undefined, morningGame, focusText ? `🎯 Focus: ${focusText}` : undefined, ...headerLines].filter(Boolean).map((line) => esc(line!)).join("\n")] : []), "", total === 0 ? "Nothing is due today, sir." : lines.join("\n"), ...(footerLines.length ? ["", footerLines.map(esc).join("\n")] : [])].join("\n");
 

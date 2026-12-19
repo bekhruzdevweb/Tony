@@ -92,14 +92,16 @@ export function wrapupMove(task: Pick<Plannable, "due_at" | "anytime">, choice: 
  */
 export function big3Candidates<T extends Plannable>(tasks: T[], day: string, now: Date): T[] {
   const chosen = tasks.filter((task) => task.big3_on === day && isOpen(task) && !isPrayer(task));
+  // Urgent work first, as the card's words say (17 Dec: "2 urgent tasks … come first" stood over a list that began
+  // with tomorrow's ordinary ones).
   const rank = (task: T): number => {
     const due = task.due_at ? dayOf(task.due_at) : null;
     const overdue = task.due_at !== null && Date.parse(task.due_at) <= now.getTime();
     if (task.main_priority) return 0;
     if (task.priority === 1 && (due === day || overdue)) return 1;
-    if (due === day) return 2;
-    if (overdue) return 3;
-    if (task.priority === 1) return 4;
+    if (task.priority === 1) return 2;
+    if (due === day) return 3;
+    if (overdue) return 4;
     if (due === null && task.status === "inbox") return task.priority <= 2 ? 5 : 6;
     return 9;
   };

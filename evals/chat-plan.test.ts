@@ -75,7 +75,7 @@ describe("the rules", () => {
     expect(R.laterDays("2026-12-17")).toEqual(["2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"]);
   });
 
-  it("the Big 3 card offers the chosen ones, his main priority, urgent work, the day's tasks and the overdue; inbox items only fill it", () => {
+  it("the Big 3 card offers the chosen ones, his main priority, urgent work, then the day's tasks and the overdue; inbox items only fill it", () => {
     const tasks = [
       { ...base, id: 1, title: "Due tomorrow", due_at: iso("2026-12-18T10:00") },
       { ...base, id: 2, title: "Urgent Saturday", priority: 1, due_at: iso("2026-12-19T15:00") },
@@ -87,7 +87,8 @@ describe("the rules", () => {
       { ...base, id: 8, title: "Next week", due_at: iso("2026-12-23T10:00") },
       { ...base, id: 9, title: "Fajr", kind: "prayer", due_at: iso("2026-12-18T06:00") },
     ];
-    expect(R.big3Candidates(tasks, "2026-12-18", now).map((t) => t.id)).toEqual([5, 4, 1, 3, 2]);
+    // Urgent work before the day's ordinary tasks, as the card's words say (17 Dec).
+    expect(R.big3Candidates(tasks, "2026-12-18", now).map((t) => t.id)).toEqual([5, 4, 2, 1, 3]);
     // With little on, the newest inbox items fill the card.
     expect(R.big3Candidates([tasks[0], tasks[5]], "2026-12-18", now).map((t) => t.id)).toEqual([1, 6]);
   });
@@ -173,19 +174,19 @@ describe("Plan tomorrow in the chat", () => {
     // An answered card cannot be answered again.
     expect(await plan.cardStep(wrap.id, { choices: {} }, now)).toEqual({ ok: false, error: "That one is answered already, sir." });
 
-    // The Big 3: what is on tomorrow first (with its own time), then the urgent; each with free times and why.
+    // The Big 3: the urgent first, then what is on tomorrow (with its own time); each with free times and why.
     const big = lastCard();
     expect(big.text.startsWith("Now tomorrow, **Friday 18 December**.")).toBe(true);
     const card = big.card as Extract<AppChatCard, { kind: "big3" }>;
     expect(card).toMatchObject({ kind: "big3", day: "2026-12-18", points: 20, streak: 0 });
-    expect(card.options.map((option) => option.title)).toEqual(["IELTS line graph study", "Shoot b-roll", "Launch course: landing page"]);
-    expect(card.options[0]).toMatchObject({ fixed: true, at: iso("2026-12-18T10:00"), area: "IELTS", minutes: 60 });
-    expect(card.options[2]).toMatchObject({ urgent: true, at: null });
-    expect(card.options[2].slots!.length).toBeGreaterThan(0);
-    expect(card.options[2].slots!.every((slot) => slot.at.startsWith("2026-12-18"))).toBe(true);
+    expect(card.options.map((option) => option.title)).toEqual(["Launch course: landing page", "IELTS line graph study", "Shoot b-roll"]);
+    expect(card.options[1]).toMatchObject({ fixed: true, at: iso("2026-12-18T10:00"), area: "IELTS", minutes: 60 });
+    expect(card.options[0]).toMatchObject({ urgent: true, at: null });
+    expect(card.options[0].slots!.length).toBeGreaterThan(0);
+    expect(card.options[0].slots!.every((slot) => slot.at.startsWith("2026-12-18"))).toBe(true);
 
     // Three picked; the landing page at a free time. Tomorrow is planned: +20 Discipline, the plan said back.
-    const [slot] = card.options[2].slots!;
+    const [slot] = card.options[0].slots!;
     expect(await plan.cardStep(big.id, { picks: [{ id: graph.id, at: iso("2026-12-18T10:00") }, { id: launch.id, at: slot.at }, { id: broll.id, at: iso("2026-12-18T17:30") }] }, now)).toEqual({ ok: true });
     for (const one of [graph, launch, broll]) expect(loaded(one.id).big3_on).toBe("2026-12-18");
     expect(loaded(launch.id).due_at).toBe(slot.at);
@@ -197,9 +198,9 @@ describe("Plan tomorrow in the chat", () => {
     const chosen = messages().find((message) => message.id === big.id)!.card as Extract<AppChatCard, { kind: "big3" }>;
     expect(chosen.sealed).toBe(true);
     expect(chosen.options.filter((option) => option.pick).map((option) => [option.title, option.pick])).toEqual([
+      ["Launch course: landing page", 2],
       ["IELTS line graph study", 1],
       ["Shoot b-roll", 3],
-      ["Launch course: landing page", 2],
     ]);
   });
 

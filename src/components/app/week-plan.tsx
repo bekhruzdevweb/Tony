@@ -61,7 +61,7 @@ export function WeekTab(props: ScreenProps & { onGoal: (action: GoalAction, payl
     );
   }
   // The week at a glance (17 Dec): planning itself moved into the chat with Tony.
-  return <WeekGlance state={props.state} now={props.now} onGoal={props.onGoal} onTony={props.onTony} toggle={toggle} />;
+  return <WeekGlance state={props.state} now={props.now} onGoal={props.onGoal} onTony={props.onTony} toggle={toggle} onOpen={props.onOpen} onToggle={props.onToggle} onAdd={props.onAdd} />;
 }
 
 /** The in-app planning page of phase 4; its steps move into the chat with Tony (phase 5). */

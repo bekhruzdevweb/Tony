@@ -1,13 +1,14 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { AppState } from "@/lib/app-types";
 import { addDays, mondayOf } from "@/lib/game-rules";
 import type { Task } from "@/lib/tasks";
 import { localDate } from "@/lib/time";
 import type { GoalAction } from "./dashboard";
 import { CARD } from "./game-ui";
-import { haptic } from "./telegram";
+import { haptic, pushBack } from "./telegram";
+import { AddRow, DayRow } from "./today";
 
 /*
  * The Week tab as the week at a glance (17 Dec, his question "why is it here? what's the point of it?"): planning
@@ -21,7 +22,19 @@ const clock = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asi
 const hours = (minutes: number) => (minutes >= 60 ? `${+(minutes / 60).toFixed(1)}h` : minutes ? `${minutes}m` : "");
 const FULL_DAY = 360;
 
-export function WeekGlance({ state, now, onGoal, onTony, toggle }: { state: AppState; now: Date; onGoal: (action: GoalAction, payload: Record<string, unknown>) => void; onTony: () => void; toggle: ReactNode }) {
+export function WeekGlance(props: {
+  state: AppState;
+  now: Date;
+  onGoal: (action: GoalAction, payload: Record<string, unknown>) => void;
+  onTony: () => void;
+  toggle: ReactNode;
+  /** A day opens to all of its tasks (17 Dec: "+2 more" led nowhere). */
+  onOpen: (task: Task) => void;
+  onToggle: (task: Task) => void;
+  onAdd: (target?: { day?: string }) => void;
+}) {
+  const { state, now, onGoal, onTony, toggle, onOpen, onToggle, onAdd } = props;
+  const [opened, setOpened] = useState<string | null>(null);
   const today = localDate(now);
   const monday = mondayOf(today);
   const days = Array.from({ length: 7 }, (_, index) => addDays(monday, index));
@@ -99,7 +112,7 @@ export function WeekGlance({ state, now, onGoal, onTony, toggle }: { state: AppS
               const minutes = list.reduce((sum, task) => sum + (task.duration_minutes ?? 30), 0);
               const finished = list.filter((task) => task.status === "done").length;
               return (
-                <div key={day} className={`flex gap-3.5 px-[18px] py-3 [&+&]:border-t [&+&]:border-hairline ${isToday ? "bg-primary-soft/60" : ""}`}>
+                <button type="button" key={day} onClick={() => (haptic("select"), setOpened(day))} aria-label={`${dayName(day, { weekday: "long", day: "numeric", month: "long" })}: all its tasks`} className={`flex w-full gap-3.5 px-[18px] py-3 text-left active:bg-page [&+&]:border-t [&+&]:border-hairline ${isToday ? "bg-primary-soft/60" : ""}`}>
                   <div className={`w-11 shrink-0 ${past ? "opacity-45" : ""}`}>
                     <p className={`text-[12px] font-semibold uppercase ${isToday ? "text-primary" : "text-secondary"}`}>{dayName(day, { weekday: "short" })}</p>
                     <p className={`text-[22px] leading-7 font-bold tabular-nums ${isToday ? "text-primary" : ""}`}>{dayName(day, { day: "numeric" })}</p>
@@ -115,7 +128,7 @@ export function WeekGlance({ state, now, onGoal, onTony, toggle }: { state: AppS
                       <>
                         {list.slice(0, 3).map((task) => (
                           <p key={task.id} className={`truncate text-[14.5px] leading-6 ${task.status === "done" ? "text-secondary line-through" : ""}`}>
-                            <span className="mr-2 font-semibold text-secondary tabular-nums">{clock(task.due_at!)}</span>
+                            <span className="mr-2 font-semibold text-secondary tabular-nums">{task.anytime ? "Any time" : clock(task.due_at!)}</span>
                             {task.title}
                             {task.priority === 1 && task.status !== "done" && <span className="text-loss"> ●</span>}
                           </p>
@@ -125,7 +138,10 @@ export function WeekGlance({ state, now, onGoal, onTony, toggle }: { state: AppS
                     )}
                   </div>
                   {minutes > 0 && !past && <span className={`shrink-0 pt-1 text-[12.5px] tabular-nums ${minutes >= FULL_DAY ? "font-semibold text-[#c2570c]" : "text-secondary"}`}>{hours(minutes)}</span>}
-                </div>
+                  <svg viewBox="0 0 24 24" className="mt-1.5 size-4 shrink-0 text-secondary/60" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="m9 6 6 6-6 6" />
+                  </svg>
+                </button>
               );
             })}
           </div>
@@ -137,6 +153,38 @@ export function WeekGlance({ state, now, onGoal, onTony, toggle }: { state: AppS
           </button>
           <p className="mt-2 text-center text-[13px] text-secondary">Planning happens in the chat: priorities, last week&apos;s tasks, then the week. Finish by Monday 12:00 · +80 XP</p>
         </div>
+      </div>
+      {opened && <DaySheet day={opened} tasks={ofDay(opened)} now={now} onOpen={onOpen} onToggle={onToggle} onAdd={() => (setOpened(null), onAdd({ day: opened }))} onClose={() => setOpened(null)} />}
+    </div>
+  );
+}
+
+/** One day of the week opened: every task on it, ticked and opened as on Today, and a new one for that day. */
+function DaySheet({ day, tasks, now, onOpen, onToggle, onAdd, onClose }: { day: string; tasks: Task[]; now: Date; onOpen: (task: Task) => void; onToggle: (task: Task) => void; onAdd: () => void; onClose: () => void }) {
+  useEffect(() => pushBack(onClose), [onClose]);
+  const list = tasks;
+  const open = list.filter((task) => task.status !== "done").length;
+  const minutes = list.reduce((sum, task) => sum + (task.duration_minutes ?? 30), 0);
+  const big3 = (task: Task) => task.big3_on === day;
+  const chip = <span className="shrink-0 rounded-full bg-primary-soft px-2 py-px text-[11.5px] font-semibold text-primary-ink">Big 3</span>;
+  const rows = [...list].sort((a, b) => Number(big3(b)) - Number(big3(a)) || Number(Boolean(a.anytime)) - Number(Boolean(b.anytime)) || Date.parse(a.due_at!) - Date.parse(b.due_at!));
+  return (
+    <div className="fade-in fixed inset-0 z-40 flex items-end justify-center bg-black/30 md:items-center" onClick={onClose}>
+      <div role="dialog" aria-label={dayName(day, { weekday: "long", day: "numeric", month: "long" })} onClick={(event) => event.stopPropagation()} className="sheet-up safe-bottom max-h-[82dvh] w-full max-w-md overflow-y-auto rounded-t-[32px] bg-background pt-2 pb-4 shadow-[0_-12px_40px_rgb(0_0_0/0.14)] md:rounded-[32px]">
+        <div className="mx-auto mb-1.5 h-[5px] w-9 rounded-full bg-black/15" aria-hidden />
+        <div className="flex items-start justify-between gap-3 px-[18px] pt-1 pb-2">
+          <div>
+            <h2 className="text-[22px] leading-7 font-bold tracking-[-0.4px]">{dayName(day, { weekday: "long", day: "numeric", month: "long" })}</h2>
+            <p className="text-[14px] text-secondary">{list.length === 0 ? "Nothing on it yet" : `${list.length} ${list.length === 1 ? "task" : "tasks"} · ${open} open · ${hours(minutes)}`}</p>
+          </div>
+          <button type="button" onClick={onClose} className="min-h-9 text-[16px] font-semibold text-primary">Done</button>
+        </div>
+        <ul>
+          {rows.map((task) => (
+            <DayRow key={task.id} task={task} now={now} after={big3(task) ? chip : undefined} onOpen={onOpen} onToggle={onToggle} />
+          ))}
+        </ul>
+        <AddRow label={`Add for ${dayName(day, { weekday: "long" })}`} onAdd={onAdd} />
       </div>
     </div>
   );
